@@ -185,7 +185,6 @@ impl InstanceDictionary {
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
-            | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings

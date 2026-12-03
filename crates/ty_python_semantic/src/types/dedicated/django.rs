@@ -2,43 +2,32 @@
 //!
 //! The members that Django creates at runtime are synthesized by [`synthesized_member`].
 
-use ruff_python_ast as ast;
 use ty_module_resolver::file_to_module;
 use ty_python_core::ProgramFile;
 
-use crate::types::call::{Binding, Bindings, CallArguments};
-use crate::types::context::InferContext;
-use crate::types::{
-    BoundMethodType, ClassBase, KnownClass, Specialization, StaticClassLiteral, Type,
-};
+use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 mod fields;
-mod lookups;
 mod managers;
 mod model;
 mod project;
-mod queryset;
 mod relations;
 
 pub(in crate::types) use fields::{
     is_nullable_field_instance, is_renamed_field, nullable_field_type,
 };
 use fields::{model_field_type, renamed_field};
+pub(in crate::types) use managers::from_queryset_return_type;
 use managers::{
-    ModelKeywords, bound_manager, from_queryset_return_type, inherited_manager,
-    manager_queryset_method, model_keywords_method, related_manager_member,
+    ModelKeywords, bound_manager, inherited_manager, manager_queryset_method,
+    model_keywords_method, related_manager_member,
 };
 pub(in crate::types) use model::synthesized_member_names;
 use model::{
     date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
     parent_link_member, primary_key_member,
 };
-use queryset::{
-    annotate_return_type, prefetch_related_return_type, report_values_list_arguments,
-    values_return_type,
-};
-pub(in crate::types) use queryset::{constructed_instance_type, type_alias_value_override};
 use relations::reverse_accessor;
 pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
 
@@ -138,88 +127,4 @@ pub(in crate::types) fn refined_class_member<'db>(
         return None;
     }
     model_field_type(db, env, class, name, ty).or_else(|| bound_manager(db, env, class, ty))
-}
-
-/// Return the type of a call to a method of a Django manager or queryset, for the methods whose
-/// result the stubs cannot express: `Manager.from_queryset()`, `annotate()`,
-/// `prefetch_related()`, `values()` and `values_list()`. `binding` is the matched overload of the
-/// call.
-///
-/// The methods other than `from_queryset()` are only refined when they are called on one of
-/// Django's managers or querysets, as the django-stubs mypy plugin does. A method with the same
-/// name on another class keeps its declared type, even when it returns a `QuerySet`.
-pub(in crate::types) fn method_return_type<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    bound_method: BoundMethodType<'db>,
-    binding: &Binding<'db>,
-    arguments: &CallArguments<'_, 'db>,
-) -> Option<Type<'db>> {
-    let function = bound_method.function(db)?;
-    let receiver = bound_method.self_instance(db);
-    let is_django_receiver = || is_queryset_or_manager(db, env, receiver);
-    match function.name(db).as_str() {
-        "from_queryset" => from_queryset_return_type(db, env, receiver, binding),
-        "annotate" if is_django_receiver() => {
-            annotate_return_type(db, env, receiver, binding, arguments)
-        }
-        "prefetch_related" if is_django_receiver() => {
-            prefetch_related_return_type(db, env, receiver, binding, arguments)
-        }
-        "values" | "values_list" if is_django_receiver() => {
-            values_return_type(db, env, receiver, binding, arguments)
-        }
-        _ => None,
-    }
-}
-
-/// Returns whether `ty` is an instance of one of Django's `QuerySet` or manager classes.
-fn is_queryset_or_manager<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    ty: Type<'db>,
-) -> bool {
-    ty.nominal_class(db, env).is_some_and(|class| {
-        class
-            .iter_mro(db)
-            .filter_map(ClassBase::into_class)
-            .any(|base| {
-                base.is_known(db, KnownClass::DjangoQuerySet)
-                    || base.is_known(db, KnownClass::DjangoBaseManager)
-            })
-    })
-}
-
-/// Report the arguments of a call to a method of a Django manager or queryset that Django rejects
-/// at runtime, although the stubs accept their types. `arguments` are the arguments of the call,
-/// and `bindings` the result of binding them.
-///
-/// This only checks calls of the methods that Django declares, on Django's managers and
-/// querysets.
-pub(in crate::types) fn report_queryset_call<'db>(
-    context: &InferContext<'db, '_>,
-    arguments: &ast::Arguments,
-    bindings: &Bindings<'db>,
-) {
-    let db = context.db();
-    let env = context.program_environment();
-    for binding in bindings.iter_flat() {
-        let Type::BoundMethod(bound_method) = binding.callable_type else {
-            continue;
-        };
-        let Some(function) = bound_method.function(db) else {
-            continue;
-        };
-        if function.name(db).as_str() != "values_list"
-            // A method of the project that overrides one of Django's can accept other arguments.
-            || !is_django_file(db, function.program_file(db))
-            || !is_queryset_or_manager(db, env, bound_method.self_instance(db))
-        {
-            continue;
-        }
-        let Some((_, overload)) = binding.matching_overloads().next() else {
-            continue;
-        };
-        report_values_list_arguments(context, arguments, overload);
-    }
 }

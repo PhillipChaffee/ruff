@@ -2037,15 +2037,17 @@ impl<'db> Bindings<'db> {
                     },
 
                     Type::BoundMethod(bound_method)
-                        if let Some(return_type) = django::method_return_type(
-                            db,
-                            env,
-                            bound_method,
-                            overload,
-                            call_arguments,
-                        ) =>
+                        if bound_method
+                            .function(db)
+                            .is_some_and(|function| function.name(db) == "from_queryset")
+                            && let Some(manager) = django::from_queryset_return_type(
+                                db,
+                                env,
+                                bound_method.self_instance(db),
+                                overload,
+                            ) =>
                     {
-                        overload.set_return_type(return_type);
+                        overload.set_return_type(manager);
                     }
 
                     Type::BoundMethod(bound_method)
@@ -3507,17 +3509,6 @@ impl<'db> Bindings<'db> {
         }
 
         self.evaluate_property_calls(db, env, call_arguments);
-
-        for constructor in self.iter_constructor_items_mut() {
-            if let Some(instance) = django::constructed_instance_type(
-                db,
-                env,
-                constructor.constructed_instance_type(),
-                call_arguments,
-            ) {
-                constructor.set_constructed_instance_type(instance);
-            }
-        }
     }
 }
 
@@ -10421,7 +10412,7 @@ impl<'db> Binding<'db> {
         self.return_ty = return_ty;
     }
 
-    pub(in crate::types) fn return_type(&self) -> Type<'db> {
+    fn return_type(&self) -> Type<'db> {
         self.return_ty
     }
 
