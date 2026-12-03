@@ -135,8 +135,6 @@ impl<'db> Field<'db> {
         field.metadata.has_choices = keyword("choices").is_some_and(|choices| !choices.is_none(db));
         field.metadata.null = is_true("null");
         field.metadata.to_field = string("to_field");
-        field.metadata.related_name = string("related_name");
-        field.metadata.related_query_name = string("related_query_name");
         Some(field)
     }
 }
@@ -148,8 +146,6 @@ pub(super) struct FieldMetadata {
     pub(super) has_choices: bool,
     pub(super) null: bool,
     pub(super) to_field: Option<Name>,
-    pub(super) related_name: Option<Name>,
-    pub(super) related_query_name: Option<Name>,
 }
 
 /// All fields defined on this Django model (not including base class fields).

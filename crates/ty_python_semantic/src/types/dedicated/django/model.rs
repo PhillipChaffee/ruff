@@ -21,7 +21,6 @@ use crate::{Db, ProgramEnvironment};
 use super::fields::{Field, is_field_type, model_field_type, model_metadata, own_model_fields};
 use super::is_model;
 use super::managers::ModelKeywords;
-use super::project::project_models;
 use super::relations::{is_foreign_key, refined_field_type};
 
 /// Synthesize the `__init__` method of a model, with one keyword parameter per name that Django's
@@ -346,50 +345,9 @@ pub(super) fn primary_key_member<'db>(
         }
     }
 
-    // An abstract model does not have an automatic primary key, but every instance of it is an
-    // instance of a concrete subclass. Use the primary keys of the concrete subclasses that we
-    // know about, if all of them have the attribute:
-    // ```py
-    // class Publication(models.Model):
-    //     class Meta:
-    //         abstract = True
-    //
-    // class Book(Publication): ...
-    //
-    // def f(publication: Publication):
-    //     publication.pk  # `int`, the primary key of `Book`
-    // ```
+    // Abstract models do not have an automatic primary key.
     if model_metadata(db, class).is_abstract {
-        let inherits_from = |model: StaticClassLiteral<'db>, base: StaticClassLiteral<'db>| {
-            model != base
-                && model
-                    .iter_mro(db, None)
-                    .filter_map(ClassBase::into_class)
-                    .filter_map(|model_base| model_base.static_class_literal(db))
-                    .any(|(model_base, _)| model_base == base)
-        };
-        let (abstract_subclasses, concrete_subclasses): (Vec<_>, Vec<_>) =
-            project_models(db, class.body_scope(db).program_file(db))
-                .filter(|model| inherits_from(*model, class))
-                .partition(|model| model_metadata(db, *model).is_abstract);
-        // The attribute lookup on an abstract subclass also reaches this class. Such a subclass
-        // without concrete subclasses of its own must not get the primary key of its siblings.
-        if !abstract_subclasses.iter().all(|abstract_subclass| {
-            concrete_subclasses
-                .iter()
-                .any(|concrete| inherits_from(*concrete, *abstract_subclass))
-        }) {
-            return None;
-        }
-        let mut members = concrete_subclasses
-            .into_iter()
-            .map(|subclass| primary_key_member(db, env, subclass, None, name))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter();
-        let first = members.next()?;
-        return Some(members.fold(first, |primary_key, member| {
-            UnionType::from_two_elements(db, env, primary_key, member)
-        }));
+        return None;
     }
 
     known_module_symbol(db, env, KnownModule::DjangoDbModelsFields, "AutoField")
