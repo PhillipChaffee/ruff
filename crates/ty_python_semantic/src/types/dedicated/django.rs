@@ -2,16 +2,43 @@
 //!
 //! The members that Django creates at runtime are synthesized by [`synthesized_member`].
 
+use ty_module_resolver::file_to_module;
+use ty_python_core::ProgramFile;
+
 use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Type};
 use crate::{Db, ProgramEnvironment};
 
 mod fields;
 mod model;
+mod relations;
 
+use fields::{converted_field_type, renamed_field};
+pub(in crate::types) use fields::{
+    is_nullable_field_instance, is_renamed_field, nullable_field_type,
+};
 pub(in crate::types) use model::synthesized_member_names;
 use model::{date_navigation_method, display_method, foreign_key_id_member, primary_key_member};
+pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
+
+/// Returns whether `class` is the known class `known` or a subclass of it.
+fn inherits_from<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>, known: KnownClass) -> bool {
+    class
+        .iter_mro(db, None)
+        .filter_map(ClassBase::into_class)
+        .any(|base| base.is_known(db, known))
+}
+
+/// Returns whether `file` is a module of the `django` package, so that what it defines is
+/// Django's own rather than a project's subclass or override.
+fn is_django_file<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> bool {
+    file_to_module(db, file.resolver_file(db))
+        .is_some_and(|module| module.name(db).first_component() == "django")
+}
 
 /// Returns whether `class` is a subclass of Django's `Model`.
+///
+/// This is cached, because every member lookup on every class asks it before anything else.
+#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _| false, heap_size=ruff_memory_usage::heap_size)]
 pub(in crate::types) fn is_model<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> bool {
     class
         .iter_mro(db, None)
@@ -28,17 +55,18 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
-    // A quick filter on the name, so that we can return quickly for almost all attribute names.
+    // Django does not create members with a private name.
+    if name.starts_with('_') || !is_model(db, class) {
+        return None;
+    }
+    // A quick filter on the name of the members that depend on the fields of the model.
     if !(matches!(name, "id" | "pk")
         || name.ends_with("_id")
         || name.starts_with("get_") && name.ends_with("_display")
         || name.starts_with("get_next_by_")
         || name.starts_with("get_previous_by_"))
     {
-        return None;
-    }
-    if !is_model(db, class) {
-        return None;
+        return renamed_field(db, class, specialization, name);
     }
     match name {
         "id" | "pk" => primary_key_member(db, env, class, specialization, name),
@@ -46,4 +74,18 @@ pub(in crate::types) fn synthesized_member<'db>(
             .or_else(|| date_navigation_method(db, env, class, specialization, name))
             .or_else(|| foreign_key_id_member(db, env, class, specialization, name)),
     }
+}
+
+/// Return a more precise type for a member of the class `class`, whose type according to the
+/// stubs is `ty`: a field that converts its values.
+pub(in crate::types) fn refined_class_member<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    class: StaticClassLiteral<'db>,
+    ty: Type<'db>,
+) -> Option<Type<'db>> {
+    if !is_model(db, class) {
+        return None;
+    }
+    converted_field_type(db, env, ty)
 }
