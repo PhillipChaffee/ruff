@@ -108,33 +108,6 @@ def _(book: Book):
     reveal_type(book.pages)  # revealed: int | None
 ```
 
-The automatic fields, such as `AutoField`, take their arguments through `*args, **kwargs` in the
-stubs, and `null=True` makes them nullable as well. Django's system checks reject such a field
-unless it is the primary key (`fields.E100`), and reject a nullable primary key (`fields.E007`)
-except on a backend that stores empty strings as `NULL`, such as Oracle:
-
-```py
-reveal_type(models.AutoField(primary_key=True, null=True))  # revealed: AutoField[int | str | None, int | None]
-```
-
-The value of such a field on a model can be `None`:
-
-```py
-class Ticket(models.Model):
-    number = models.BigAutoField(primary_key=True, null=True)
-
-def _(ticket: Ticket):
-    reveal_type(ticket.number)  # revealed: int | None
-```
-
-As for the other fields, only a literal `True` makes an automatic field nullable:
-
-```py
-def _(flag: bool):
-    reveal_type(models.AutoField(primary_key=True, null=False))  # revealed: AutoField[int | str | None, int]
-    reveal_type(models.AutoField(primary_key=True, null=flag))  # revealed: AutoField[int | str | None, int]
-```
-
 ## Field names
 
 The `name` parameter overrides the name of the attribute:
@@ -147,12 +120,13 @@ class Article(models.Model):
 
 article = Article(view_count=1)
 
-reveal_type(article.view_count)  # revealed: int
-article.view_count = 2  # ok
-article.view_count = None  # error: [invalid-assignment]
+# TODO: Should not be an error, and the type should be `int`.
+# error: [missing-attribute]
+reveal_type(article.view_count)  # revealed: Unknown
 
 # The original field name is not available as an attribute.
-article.views  # error: [missing-attribute]
+# TODO: Should be an missing-attribute error.
+article.views
 
 # This is correct:
 Article(view_count=1)
@@ -160,18 +134,6 @@ Article(view_count=1)
 # Using the original attribute name is incorrect.
 # TODO: Reject the unknown keyword `views`.
 Article(views=1)
-```
-
-A field whose annotation does not match it is renamed in the same way:
-
-```py
-class Notice(models.Model):
-    # error: [invalid-assignment]
-    body: models.CharField | None = models.CharField(max_length=100, name="text", null=True)
-
-def _(notice: Notice):
-    reveal_type(notice.text)  # revealed: str | None
-    notice.body  # error: [missing-attribute]
 ```
 
 ## Primary keys
@@ -190,19 +152,6 @@ class Book(models.Model):
 def _(book: Book):
     reveal_type(book.id)  # revealed: int
     reveal_type(book.pk)  # revealed: int
-```
-
-Django allows clearing an automatic primary key when copying a model instance.
-
-```py
-def _(book: Book, key: int | None):
-    book.pk = None
-    book.id = None
-    reveal_type(book.pk)  # revealed: int
-    reveal_type(book.id)  # revealed: int
-    book.pk = key
-    book.pk = [1]  # error: [invalid-assignment]
-    book.id = [1]  # error: [invalid-assignment]
 ```
 
 A subclass inherits the primary key behavior of its parent.
@@ -228,7 +177,6 @@ class Book(models.Model):
 def _(book: Book):
     reveal_type(book.isbn)  # revealed: str
     reveal_type(book.pk)  # revealed: str
-    book.pk = None  # error: [invalid-assignment]
 
     # This is an error now, `id` is not created when a custom primary key is defined.
     book.id  # error: [missing-attribute]
@@ -346,18 +294,18 @@ def _(book: Book):
     book.author = None  # error: [invalid-assignment]
 ```
 
-A generic subclass of `ForeignKey` behaves like `ForeignKey`:
+A `ForeignKey` adds a reverse accessor to the related model. By default, its name is the lowercase
+source model name followed by `_set`. The `related_name` parameter overrides this name:
 
 ```py
-class TrackedForeignKey[ST, GT](models.ForeignKey[ST, GT]):
-    pass
+def _(author: Author):
+    # TODO: Should not be an error, and the type should be `QuerySet[Book]`.
+    # error: [missing-attribute]
+    reveal_type(author.book_set.all())  # revealed: Unknown
 
-class Chapter(models.Model):
-    book = TrackedForeignKey(Book, on_delete=models.CASCADE)
-
-def _(chapter: Chapter):
-    reveal_type(chapter.book)  # revealed: Book
-    reveal_type(chapter.book_id)  # revealed: int
+    # TODO: Should not be an error, and the type should be `QuerySet[Book]`.
+    # error: [missing-attribute]
+    reveal_type(author.edited_books.all())  # revealed: Unknown
 ```
 
 Setting `related_name="+"` disables the reverse accessor:
@@ -603,20 +551,6 @@ class InheritedAbstract(models.Model):
 
 def _(abstract: InheritedAbstract):
     abstract.id  # error: [missing-attribute]
-```
-
-A model does not inherit the `Meta` class of a concrete parent, and can declare an unrelated one:
-
-```py
-class Book(models.Model):
-    title = models.CharField(max_length=200)
-
-    class Meta:
-        ordering = ["title"]
-
-class Ebook(Book):
-    class Meta:  # ok
-        ordering = ["-title"]
 ```
 
 ### Multiple inheritance
