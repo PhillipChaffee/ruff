@@ -167,7 +167,6 @@ pub enum KnownClass {
     DjangoField,
     DjangoDateField,
     DjangoForeignKey,
-    DjangoManyToManyField,
     DjangoOneToOneField,
     DjangoBaseManager,
     DjangoQuerySet,
@@ -304,7 +303,6 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
-            | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
@@ -451,7 +449,6 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
-            | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
@@ -595,7 +592,6 @@ impl KnownClass {
             | KnownClass::DjangoField
             | KnownClass::DjangoDateField
             | KnownClass::DjangoForeignKey
-            | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
@@ -724,7 +720,6 @@ impl KnownClass {
             | KnownClass::DjangoField
             | KnownClass::DjangoDateField
             | KnownClass::DjangoForeignKey
-            | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
@@ -852,7 +847,6 @@ impl KnownClass {
             | KnownClass::DjangoField
             | KnownClass::DjangoDateField
             | KnownClass::DjangoForeignKey
-            | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
@@ -993,7 +987,6 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
-            | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
@@ -1123,7 +1116,6 @@ impl KnownClass {
             | KnownClass::DjangoField
             | KnownClass::DjangoDateField
             | KnownClass::DjangoForeignKey
-            | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
@@ -1265,7 +1257,6 @@ impl KnownClass {
             Self::DjangoField => "Field",
             Self::DjangoDateField => "DateField",
             Self::DjangoForeignKey => "ForeignKey",
-            Self::DjangoManyToManyField => "ManyToManyField",
             Self::DjangoOneToOneField => "OneToOneField",
             Self::DjangoBaseManager => "BaseManager",
             Self::DjangoQuerySet => "QuerySet",
@@ -1711,7 +1702,6 @@ impl KnownClass {
             Self::DjangoModel => KnownModule::DjangoDbModelsBase,
             Self::DjangoField | Self::DjangoDateField => KnownModule::DjangoDbModelsFields,
             Self::DjangoForeignKey => KnownModule::DjangoDbModelsFieldsRelated,
-            Self::DjangoManyToManyField => KnownModule::DjangoDbModelsFieldsRelated,
             Self::DjangoOneToOneField => KnownModule::DjangoDbModelsFieldsRelated,
             Self::DjangoBaseManager => KnownModule::DjangoDbModelsManager,
             Self::DjangoQuerySet => KnownModule::DjangoDbModelsQuery,
@@ -1844,7 +1834,6 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
-            | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
@@ -1957,7 +1946,6 @@ impl KnownClass {
             "Field" => &[Self::Field, Self::DjangoField],
             "DateField" => &[Self::DjangoDateField],
             "ForeignKey" => &[Self::DjangoForeignKey],
-            "ManyToManyField" => &[Self::DjangoManyToManyField],
             "OneToOneField" => &[Self::DjangoOneToOneField],
             "BaseManager" => &[Self::DjangoBaseManager],
             "QuerySet" => &[Self::DjangoQuerySet],
@@ -2092,7 +2080,6 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
-            | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet

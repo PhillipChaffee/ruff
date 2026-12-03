@@ -1,5 +1,4 @@
-//! Relations between models: related models of relation fields, reverse accessors and the
-//! intermediate model of a many-to-many field.
+//! Relations between models: related models of relation fields and reverse accessors.
 
 use ruff_python_ast::name::Name;
 use ty_module_resolver::{ImportingFile, KnownModule, ModuleName, file_to_module, resolve_module};
@@ -7,8 +6,7 @@ use ty_python_core::{ProgramFile, place_table};
 
 use crate::place::{global_symbol, known_module_symbol};
 use crate::types::call::Binding;
-use crate::types::class::{ClassLiteral, DynamicClassAnchor, DynamicClassLiteral};
-use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Type, UnionType};
+use crate::types::{ClassBase, KnownClass, StaticClassLiteral, Type, UnionType};
 use crate::{Db, ProgramEnvironment};
 
 use super::fields::{Field, model_metadata, own_model_fields, specialized_field_type};
@@ -76,9 +74,6 @@ pub(super) struct IncomingRelations<'db> {
 ///
 /// # Author().book_set is a manager for Book; Author().profile has type Profile.
 /// ```
-///
-/// A `ManyToManyField` adds a `ManyRelatedManager` for the source model, with the same
-/// intermediate model as the field itself.
 ///
 /// We find the relation fields of the models in the module that defines the related model, and in
 /// the project's `models` modules (see [`models_modules`]).
@@ -178,9 +173,7 @@ pub(super) fn incoming_relations<'db>(
                 else {
                     continue;
                 };
-                let is_many_to_many =
-                    inherits_from(db, field_class, KnownClass::DjangoManyToManyField);
-                if !(is_foreign_key(db, field_class) || is_many_to_many) {
+                if !is_foreign_key(db, field_class) {
                     continue;
                 }
                 let Some(related) = related_model(db, &env, declaring, source, field) else {
@@ -225,17 +218,7 @@ pub(super) fn incoming_relations<'db>(
                     }
                     None => Some(source_name.clone()),
                 };
-                // Django makes a many-to-many relation from a model to itself symmetrical by
-                // default, and a symmetrical relation has no reverse accessor: `person.friends`
-                // already holds the people on both sides of the relation.
-                let is_symmetrical = is_many_to_many
-                    && field
-                        .to
-                        .and_then(Type::as_string_literal)
-                        .is_some_and(|reference| reference.value(db) == "self")
-                    && metadata.symmetrical != Some(false);
                 let accessor_name = match related_name {
-                    _ if is_symmetrical => None,
                     Some(name) if name.ends_with('+') => None,
                     Some(name) => substitute(name),
                     None if is_one_to_one => Some(source_name.clone()),
@@ -243,13 +226,6 @@ pub(super) fn incoming_relations<'db>(
                 };
                 let accessor_ty = if is_one_to_one {
                     Some(source_ty)
-                } else if is_many_to_many {
-                    // Both sides of the relation share the model of the intermediate table.
-                    let through = match field.through {
-                        Some(through) => model_reference(db, &env, declaring, source, through),
-                        None => automatic_through_model(db, &env, source, field, related),
-                    };
-                    many_related_manager(db, &env, source_ty, through.unwrap_or_else(Type::unknown))
                 } else {
                     related_manager(db, &env, source_ty)
                 };
@@ -302,36 +278,6 @@ fn related_manager<'db>(
     })
 }
 
-/// Return the type of the manager that a `ManyToManyField` adds to its related model: a manager
-/// for the source model `to`, whose intermediate model is `through`.
-fn many_related_manager<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    to: Type<'db>,
-    through: Type<'db>,
-) -> Option<Type<'db>> {
-    let manager = known_module_symbol(
-        db,
-        env,
-        KnownModule::DjangoDbModelsFieldsRelatedDescriptors,
-        "ManyRelatedManager",
-    )
-    .place
-    .ignore_possibly_undefined()?
-    .as_class_literal()?
-    .as_static()?;
-    let generic_context = manager.generic_context(db)?;
-    (generic_context.len(db) == 2).then(|| {
-        Type::instance(
-            db,
-            env,
-            manager.apply_specialization(db, |generic_context| {
-                generic_context.specialize(db, vec![to, through])
-            }),
-        )
-    })
-}
-
 /// django-stubs annotates `ForeignKey.__init__`'s `to` parameter as `type[Model] | str`.
 /// Use the supplied model class to fill missing read and write types on the descriptor.
 pub(in crate::types) fn foreign_key_model_type<'db>(
@@ -376,19 +322,7 @@ fn related_model<'db>(
     model: StaticClassLiteral<'db>,
     field: &Field<'db>,
 ) -> Option<Type<'db>> {
-    model_reference(db, env, declaring, model, field.to?)
-}
-
-/// Return the model that `reference` denotes: a model class, the name of a model in the module of
-/// `declaring`, or `"self"` for `model`.
-fn model_reference<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    declaring: StaticClassLiteral<'db>,
-    model: StaticClassLiteral<'db>,
-    reference: Type<'db>,
-) -> Option<Type<'db>> {
-    let to = reference;
+    let to = field.to?;
     let related = match to.as_string_literal() {
         Some(reference) if reference.value(db) == "self" => {
             return Some(Type::instance(db, env, model.default_specialization(db)));
@@ -471,19 +405,6 @@ pub(in crate::types) fn refined_field_type<'db>(
     ty: Type<'db>,
 ) -> Option<Type<'db>> {
     let (field_class, specialization) = ty.nominal_class(db, env)?.static_class_literal(db)?;
-    if inherits_from(db, field_class, KnownClass::DjangoManyToManyField) {
-        // A subclass that does not declare type parameters is refined as its generic base class.
-        let (generic_class, specialization) = if field_class.generic_context(db).is_some() {
-            (field_class, specialization)
-        } else {
-            ty.nominal_class(db, env)?
-                .iter_mro(db)
-                .filter_map(ClassBase::into_class)
-                .filter_map(|base| base.static_class_literal(db))
-                .find(|(base, _)| base.generic_context(db).is_some())?
-        };
-        return refined_many_to_many_type(db, env, class, name, generic_class, specialization?);
-    }
     // A related model that the stubs or the constructor already determined takes precedence.
     if specialization.is_some_and(|specialization| {
         specialization.types(db).iter().any(|ty| {
@@ -506,126 +427,4 @@ pub(in crate::types) fn refined_field_type<'db>(
         model
     };
     specialized_field_type(db, env, field_class, value, value)
-}
-
-/// Return a more precise type for the `ManyToManyField` `name` of the model `class`, if the
-/// related model or the model of the intermediate table is given as a string reference:
-/// ```py
-/// class Book(models.Model):
-///     tags = models.ManyToManyField("Tag", through="Tagging")
-/// ```
-fn refined_many_to_many_type<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    class: StaticClassLiteral<'db>,
-    name: &str,
-    field_class: StaticClassLiteral<'db>,
-    specialization: Specialization<'db>,
-) -> Option<Type<'db>> {
-    let &[to, through] = specialization.types(db) else {
-        return None;
-    };
-    if !(to.is_dynamic() || through.is_dynamic()) || !is_model(db, class) {
-        return None;
-    }
-    let field = own_model_fields(db, class)
-        .iter()
-        .find(|field| field.name == name)?;
-    let resolve = |current: Type<'db>, reference: Option<Type<'db>>| {
-        if current.is_dynamic() {
-            reference.and_then(|reference| model_reference(db, env, class, class, reference))
-        } else {
-            None
-        }
-    };
-    let refined_to = resolve(to, field.to);
-    let refined_through = match field.through {
-        None if through.is_dynamic() => {
-            automatic_through_model(db, env, class, field, refined_to.unwrap_or(to))
-        }
-        reference => resolve(through, reference),
-    };
-    if refined_to.is_none() && refined_through.is_none() {
-        return None;
-    }
-    Some(Type::instance(
-        db,
-        env,
-        field_class.apply_specialization(db, |generic_context| {
-            generic_context.specialize(
-                db,
-                vec![refined_to.unwrap_or(to), refined_through.unwrap_or(through)],
-            )
-        }),
-    ))
-}
-
-/// Return the model of the intermediate table that Django creates for the `ManyToManyField`
-/// `field` of the model `class` without a `through` argument. `to` is the related model.
-///
-/// The model is named after the model and the field, and has a foreign key to each of the two
-/// models, named after them:
-/// ```py
-/// class Book(models.Model):
-///     tags = models.ManyToManyField(Tag)
-///
-/// # Book.tags.through is the model `Book_tags`, with the foreign keys `book` and `tag`.
-/// ```
-///
-/// For a relation from a model to itself, the foreign keys are named `from_<model>` and
-/// `to_<model>`. The model has the attributes of the foreign keys and of the primary key, with
-/// the types that they have on an instance.
-fn automatic_through_model<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    class: StaticClassLiteral<'db>,
-    field: &Field<'db>,
-    to: Type<'db>,
-) -> Option<Type<'db>> {
-    // A field of an abstract model creates a separate model for each concrete subclass.
-    if model_metadata(db, class).is_abstract {
-        return None;
-    }
-    let (to_class, _) = to.nominal_class(db, env)?.static_class_literal(db)?;
-    let source = Type::instance(db, env, class.default_specialization(db));
-    let primary_key = |model: Type<'db>| {
-        model
-            .member(db, env, "pk")
-            .place
-            .ignore_possibly_undefined()
-    };
-
-    let source_name = class.name(db).to_lowercase();
-    let to_name = to_class.name(db).to_lowercase();
-    let (source_name, to_name) = if source_name == to_name {
-        (format!("from_{source_name}"), format!("to_{to_name}"))
-    } else {
-        (source_name, to_name)
-    };
-    let id = KnownClass::Int.to_instance(db, env);
-    let members: Box<[(Name, Type<'db>)]> = Box::new([
-        (Name::new_static("id"), id),
-        (Name::new_static("pk"), id),
-        (Name::new(format!("{source_name}_id")), primary_key(source)?),
-        (Name::new(format!("{to_name}_id")), primary_key(to)?),
-        (Name::new(source_name), source),
-        (Name::new(to_name), to),
-    ]);
-
-    let through = DynamicClassLiteral::new(
-        db,
-        Name::new(format!("{}_{}", class.name(db), field.name)),
-        DynamicClassAnchor::Implicit {
-            owner: class,
-            explicit_bases: Box::new([KnownClass::DjangoModel.to_class_literal(db, env)]),
-        },
-        members,
-        false,
-        None,
-    );
-    Some(Type::instance(
-        db,
-        env,
-        ClassLiteral::Dynamic(through).default_specialization(db),
-    ))
 }
