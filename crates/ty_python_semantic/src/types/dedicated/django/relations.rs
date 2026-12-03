@@ -16,7 +16,7 @@ use super::fields::{
 };
 use super::managers::default_manager;
 use super::model::concrete_model;
-use super::project::{models_modules, project_models, user_model};
+use super::project::{imported_model, models_modules, relation_source_models, user_model};
 use super::{inherits_from, is_model};
 
 /// Returns whether `class` is Django's `ForeignKey` or one of its subclasses.
@@ -84,8 +84,9 @@ pub(super) struct IncomingRelations<'db> {
 /// A `ManyToManyField` adds a `ManyRelatedManager` for the source model, with the same
 /// intermediate model as the field itself.
 ///
-/// We find the relation fields of the models in the module that defines the related model, and in
-/// the project's `models` modules (see [`models_modules`]).
+/// We find the relation fields of the models in the module that defines the related model, in the
+/// project's `models` modules (see [`models_modules`]), and in the source of the installed apps
+/// outside the project (see [`relation_source_models`]).
 ///
 /// A member that the model or one of its base classes declares is not a reverse accessor.
 /// Django's system checks reject a reverse accessor with the name of a field (fields.E302,
@@ -172,29 +173,35 @@ pub(super) fn incoming_relations<'db>(
     let target = Type::instance(db, &env, class.default_specialization(db));
     let concrete_target = concrete_model(db, class.default_specialization(db));
 
-    let sources = project_models(db, file)
+    let sources = relation_source_models(db, file)
         // Abstract models have no table, so nothing can refer to their rows.
         .filter(|source| !model_metadata(db, *source).is_abstract);
 
     let mut relations = Vec::new();
     let mut is_complete = true;
     for source in sources {
+        // We read the fields of a model of an installed app from its source, but code that uses the
+        // model gets the class that imports resolve to, which can be a class from the stubs.
+        // A model whose stubs lack its class has no type that code using it could see, so we
+        // leave its relations out.
+        let Some(imported_source) = imported_model(db, source) else {
+            continue;
+        };
         let source_name = source.name(db).to_lowercase();
-        let source_ty = Type::instance(db, &env, source.default_specialization(db));
+        let source_ty = Type::instance(db, &env, imported_source.default_specialization(db));
 
         // A model that inherits from a concrete model is reachable from its parent.
-        if source != class
+        if imported_source != class
             && !model_metadata(db, source).is_proxy
             && source
                 .explicit_bases(db)
                 .iter()
                 .filter_map(|base| concrete_model(db, base.to_class_type(db)?))
-                .any(|parent| {
-                    parent.static_class_literal(db).map(|(parent, _)| parent) == Some(class)
-                })
+                .filter_map(|parent| parent.static_class_literal(db))
+                .any(|(parent, _)| imported_model(db, parent) == Some(class))
         {
             relations.push(IncomingRelation {
-                source,
+                source: imported_source,
                 accessor: Some(ReverseAccessor {
                     name: Name::new(&source_name),
                     ty: source_ty,
@@ -227,7 +234,9 @@ pub(super) fn incoming_relations<'db>(
                 if !(is_foreign_key(db, field_class) || is_many_to_many) {
                     continue;
                 }
-                let Some(related) = related_model(db, &env, declaring, source, field) else {
+                let Some(related) = related_model(db, &env, declaring, source, field)
+                    .and_then(|related| imported_model_instance(db, &env, related))
+                else {
                     // An unresolved reference such as `"library.Book"` might name `class`.
                     if field
                         .to
@@ -304,8 +313,9 @@ pub(super) fn incoming_relations<'db>(
                             declaring,
                             source,
                             ModelReference::Type(through),
-                        ),
-                        None => automatic_through_model(db, &env, source, field, related),
+                        )
+                        .and_then(|through| imported_model_instance(db, &env, through)),
+                        None => automatic_through_model(db, &env, imported_source, field, related),
                     };
                     many_related_manager(db, &env, source_ty, through.unwrap_or_else(Type::unknown))
                 } else {
@@ -320,7 +330,7 @@ pub(super) fn incoming_relations<'db>(
                             ty,
                         });
                 relations.push(IncomingRelation {
-                    source,
+                    source: imported_source,
                     accessor,
                     query_name: query_name.map(Name::new),
                     is_one_to_one,
@@ -332,6 +342,27 @@ pub(super) fn incoming_relations<'db>(
         relations: relations.into_boxed_slice(),
         is_complete,
     }
+}
+
+/// Return the instance type of the class that imports of the model of the instance type `model`
+/// resolve to (see [`imported_model`]).
+fn imported_model_instance<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    model: Type<'db>,
+) -> Option<Type<'db>> {
+    let Some((class, _)) = model
+        .nominal_class(db, env)
+        .and_then(|class| class.static_class_literal(db))
+    else {
+        return Some(model);
+    };
+    let imported = imported_model(db, class)?;
+    Some(if imported == class {
+        model
+    } else {
+        Type::instance(db, env, imported.default_specialization(db))
+    })
 }
 
 /// Return the type of the manager that a `ForeignKey` adds to its related model.
