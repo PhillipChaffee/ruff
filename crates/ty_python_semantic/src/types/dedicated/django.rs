@@ -31,12 +31,10 @@ use managers::{
     manager_queryset_method, model_keywords_method, related_manager_member,
 };
 use model::{
-    PrimaryKeyMember, contributed_attribute_type, date_navigation_method, display_method,
-    foreign_key_id_member, init_method, model_exception, parent_link_member, primary_key_member,
+    contributed_attribute_type, date_navigation_method, display_method, foreign_key_id_member,
+    init_method, model_exception, parent_link_member, primary_key_member,
 };
-pub(in crate::types) use model::{
-    is_automatic_primary_key_member, is_nullable_foreign_key_id, synthesized_member_names,
-};
+pub(in crate::types) use model::{is_nullable_foreign_key_id, synthesized_member_names};
 use project::setting;
 pub(in crate::types) use project::type_alias_override;
 use queryset::{
@@ -142,9 +140,7 @@ pub(in crate::types) fn synthesized_member<'db>(
     }
     match name {
         "DoesNotExist" | "MultipleObjectsReturned" => model_exception(db, env, class, name),
-        "id" | "pk" => match primary_key_member(db, env, class, specialization, name)? {
-            PrimaryKeyMember::Automatic(ty) | PrimaryKeyMember::Explicit(ty) => Some(ty),
-        },
+        "id" | "pk" => primary_key_member(db, env, class, specialization, name),
         _ => display_method(db, env, class, specialization, name)
             .or_else(|| date_navigation_method(db, env, class, specialization, name))
             .or_else(|| foreign_key_id_member(db, env, class, specialization, name))
