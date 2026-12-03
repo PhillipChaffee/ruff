@@ -20,8 +20,7 @@ use crate::place::{
     symbol,
 };
 use crate::types::{
-    ClassBase, KnownClass, Parameter, Parameters, Signature, StaticClassLiteral, Type, UnionType,
-    binding_type,
+    ClassBase, KnownClass, Parameter, Parameters, Signature, StaticClassLiteral, Type, binding_type,
 };
 use crate::{Db, FxIndexSet, ProgramEnvironment};
 
@@ -840,8 +839,6 @@ fn user_model_setting<'db>(db: &'db dyn Db, program: Program<'db>) -> Option<&'d
 
 /// Return the type that one of django-stubs' type aliases denotes, if we replace it.
 ///
-/// `ty` is the type that the alias denotes according to the stubs.
-///
 /// `_User` in `django.contrib.auth.models` is the stubs' placeholder for the model named by the
 /// `AUTH_USER_MODEL` setting. It is declared as `AbstractBaseUser` and used wherever Django
 /// returns the user model, such as `get_user_model()` and `HttpRequest.user`. The stubs expect a
@@ -849,21 +846,14 @@ fn user_model_setting<'db>(db: &'db dyn Db, program: Program<'db>) -> Option<&'d
 /// [`user_model_setting`]). When we cannot determine that model, we use `AbstractUser`: it is the
 /// base class of Django's default `User` model and of most custom user models, and it has the
 /// attributes that `AbstractBaseUser` lacks, such as `username` and `is_superuser`.
-///
-/// `_ChoicesPrimitive` in `django.utils.choices` is the type of the `choices` argument of a
-/// field. Its `type[Choices]` element is currently lost when we simplify the union (see
-/// <https://github.com/astral-sh/ty/issues/4551>), which rejects `choices=SomeChoicesClass`. We
-/// add the metaclass `ChoicesType`, whose instances are the same class objects.
 pub(in crate::types) fn type_alias_override<'db>(
     db: &'db dyn Db,
     file: ProgramFile<'db>,
     name: &str,
-    ty: Type<'db>,
 ) -> Option<Type<'db>> {
     // Check the name first to avoid a module-resolution query for every type alias.
     let module = match name {
         "_User" => KnownModule::DjangoContribAuthModels,
-        "_ChoicesPrimitive" => KnownModule::DjangoUtilsChoices,
         _ => return None,
     };
     if !file_to_module(db, file.resolver_file(db))
@@ -879,15 +869,5 @@ pub(in crate::types) fn type_alias_override<'db>(
             .ignore_possibly_undefined()?
             .to_instance_approximation(db, &env)
     };
-    match module {
-        KnownModule::DjangoContribAuthModels => {
-            user_model(db, &env).or_else(|| instance_of(module, "AbstractUser"))
-        }
-        _ => Some(UnionType::from_two_elements(
-            db,
-            &env,
-            ty,
-            instance_of(KnownModule::DjangoDbModelsEnums, "ChoicesType")?,
-        )),
-    }
+    user_model(db, &env).or_else(|| instance_of(module, "AbstractUser"))
 }

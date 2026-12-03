@@ -31,8 +31,8 @@ use managers::{
     manager_queryset_method, model_keywords_method, related_manager_member,
 };
 use model::{
-    contributed_attribute_type, date_navigation_method, display_method, foreign_key_id_member,
-    init_method, model_exception, parent_link_member, primary_key_member,
+    date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
+    parent_link_member, primary_key_member,
 };
 pub(in crate::types) use model::{is_nullable_foreign_key_id, synthesized_member_names};
 use project::setting;
@@ -42,7 +42,6 @@ use queryset::{
     values_return_type,
 };
 pub(in crate::types) use queryset::{constructed_instance_type, type_alias_value_override};
-use relations::get_model_return_type;
 use relations::reverse_accessor;
 pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
 
@@ -71,31 +70,6 @@ pub(in crate::types) fn is_model<'db>(db: &'db dyn Db, class: StaticClassLiteral
         .skip(1)
         .filter_map(ClassBase::into_class)
         .any(|base| base.is_known(db, KnownClass::DjangoModel))
-}
-
-/// Returns whether Django reads the options of `class` from a nested `Meta` class.
-///
-/// Models, forms and Django REST framework serializers are configured this way, and a subclass
-/// routinely replaces the `Meta` class of its base with an unrelated one:
-///
-/// ```python
-/// class BookForm(forms.ModelForm):
-///     class Meta:
-///         model = Book
-///         fields = ["title"]
-///
-/// class FullBookForm(BookForm):
-///     class Meta:
-///         model = Book
-///         fields = "__all__"
-/// ```
-pub(in crate::types) fn has_meta_options<'db>(
-    db: &'db dyn Db,
-    class: StaticClassLiteral<'db>,
-) -> bool {
-    is_model(db, class)
-        || inherits_from(db, class, KnownClass::DjangoBaseForm)
-        || inherits_from(db, class, KnownClass::DrfBaseSerializer)
 }
 
 /// Provides synthesized attributes and methods for Django models.
@@ -169,23 +143,17 @@ pub(in crate::types) fn refined_class_member<'db>(
     if !is_model(db, class) {
         return None;
     }
-    contributed_attribute_type(db, env, ty)
-        .or_else(|| model_field_type(db, env, class, name, ty))
-        .or_else(|| bound_manager(db, env, class, ty))
+    model_field_type(db, env, class, name, ty).or_else(|| bound_manager(db, env, class, ty))
 }
 
-/// Return the type of a call to a method of a Django manager, queryset or app registry, for the
-/// methods whose result the stubs cannot express: `Manager.from_queryset()`, `annotate()`,
-/// `alias()`, `prefetch_related()`, `values()`, `values_list()` and `Apps.get_model()`. `binding` is the
-/// matched overload of the call.
+/// Return the type of a call to a method of a Django manager or queryset, for the methods whose
+/// result the stubs cannot express: `Manager.from_queryset()`, `annotate()`, `alias()`,
+/// `prefetch_related()`, `values()` and `values_list()`. `binding` is the matched overload of the
+/// call.
 ///
 /// The methods other than `from_queryset()` are only refined when they are called on one of
 /// Django's managers or querysets, as the django-stubs mypy plugin does. A method with the same
 /// name on another class keeps its declared type, even when it returns a `QuerySet`.
-///
-/// `get_model()` is only refined on `Apps` itself. Its subclass `StateApps`, the registry that a
-/// migration receives, holds historical models, which can differ from the models in the source
-/// code.
 pub(in crate::types) fn method_return_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -206,13 +174,6 @@ pub(in crate::types) fn method_return_type<'db>(
         }
         "values" | "values_list" if is_django_receiver() => {
             values_return_type(db, env, receiver, binding, arguments)
-        }
-        "get_model"
-            if receiver
-                .nominal_class(db, env)
-                .is_some_and(|class| class.is_known(db, KnownClass::DjangoApps)) =>
-        {
-            get_model_return_type(db, env, binding)
         }
         _ => None,
     }
