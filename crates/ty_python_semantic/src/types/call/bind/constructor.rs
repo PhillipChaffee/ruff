@@ -538,11 +538,10 @@ impl<'db> ConstructorBinding<'db> {
             // `django::nullable_field_type`.
             if let [write, read] = types.as_mut_slice()
                 && django::is_foreign_key(db, class_literal)
-                && let Some((write_model, read_model)) =
-                    django::foreign_key_model_type(db, env, overload)
+                && let Some(model) = django::foreign_key_model_type(db, env, overload)
             {
-                *write = Some(write_model);
-                *read = Some(read_model);
+                *write = Some(model);
+                *read = Some(model);
             }
             if let Some(previous) = &mut combined {
                 for (previous, inferred) in previous.iter_mut().zip(types) {
