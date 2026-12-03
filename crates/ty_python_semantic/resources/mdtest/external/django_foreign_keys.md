@@ -49,9 +49,11 @@ from django.db import models
 class Review(models.Model):
     book = models.ForeignKey("library.Book", on_delete=models.CASCADE)
     editor = models.ForeignKey("library.Author", null=True, on_delete=models.SET_NULL)
+    readers = models.ManyToManyField("library.Author")
 
 def _(review: Review):
     reveal_type(review.book)  # revealed: Book
     reveal_type(review.book_id)  # revealed: str
     reveal_type(review.editor)  # revealed: Author | None
+    reveal_type(review.readers.get())  # revealed: Author
 ```
