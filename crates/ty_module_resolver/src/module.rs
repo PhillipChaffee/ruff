@@ -279,6 +279,8 @@ pub enum KnownModule {
     // Third-party modules
     Attr,
     Attrs,
+    #[strum(serialize = "django.db.models.aggregates")]
+    DjangoDbModelsAggregates,
     #[strum(serialize = "django.db.models.base")]
     DjangoDbModelsBase,
     #[strum(serialize = "django.db.models.fields")]
@@ -291,6 +293,8 @@ pub enum KnownModule {
     DjangoDbModelsManager,
     #[strum(serialize = "django.db.models.query")]
     DjangoDbModelsQuery,
+    #[strum(serialize = "django_stubs_ext.annotations")]
+    DjangoStubsExtAnnotations,
     #[strum(serialize = "factory.base")]
     FactoryBase,
     #[strum(serialize = "pydantic.config")]
@@ -354,6 +358,7 @@ impl KnownModule {
             Self::Struct => "struct",
             Self::Attr => "attr",
             Self::Attrs => "attrs",
+            Self::DjangoDbModelsAggregates => "django.db.models.aggregates",
             Self::DjangoDbModelsBase => "django.db.models.base",
             Self::DjangoDbModelsFields => "django.db.models.fields",
             Self::DjangoDbModelsFieldsRelated => "django.db.models.fields.related",
@@ -362,6 +367,7 @@ impl KnownModule {
             }
             Self::DjangoDbModelsManager => "django.db.models.manager",
             Self::DjangoDbModelsQuery => "django.db.models.query",
+            Self::DjangoStubsExtAnnotations => "django_stubs_ext.annotations",
             Self::FactoryBase => "factory.base",
             Self::PydanticConfig => "pydantic.config",
             Self::PydanticFields => "pydantic.fields",
@@ -399,12 +405,14 @@ impl KnownModule {
         match self {
             Self::Attr
             | Self::Attrs
+            | Self::DjangoDbModelsAggregates
             | Self::DjangoDbModelsBase
             | Self::DjangoDbModelsFields
             | Self::DjangoDbModelsFieldsRelated
             | Self::DjangoDbModelsFieldsRelatedDescriptors
             | Self::DjangoDbModelsManager
             | Self::DjangoDbModelsQuery
+            | Self::DjangoStubsExtAnnotations
             | Self::FactoryBase
             | Self::PydanticConfig
             | Self::PydanticFields
