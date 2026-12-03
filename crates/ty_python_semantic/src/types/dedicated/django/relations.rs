@@ -11,12 +11,10 @@ use crate::types::class::{ClassLiteral, DynamicClassAnchor, DynamicClassLiteral}
 use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Type, UnionType};
 use crate::{Db, ProgramEnvironment};
 
-use super::fields::{
-    Field, ModelReference, model_metadata, own_model_fields, specialized_field_type,
-};
+use super::fields::{Field, model_metadata, own_model_fields, specialized_field_type};
 use super::managers::default_manager;
 use super::model::concrete_model;
-use super::project::{models_modules, project_models, user_model};
+use super::project::project_models;
 use super::{inherits_from, is_model};
 
 /// Returns whether `class` is Django's `ForeignKey` or one of its subclasses.
@@ -231,8 +229,9 @@ pub(super) fn incoming_relations<'db>(
                     // An unresolved reference such as `"library.Book"` might name `class`.
                     if field
                         .to
-                        .and_then(|reference| reference.as_str(db))
+                        .and_then(Type::as_string_literal)
                         .is_some_and(|reference| {
+                            let reference = reference.value(db);
                             let model_name = reference
                                 .rsplit_once('.')
                                 .map_or(reference, |(_, name)| name);
@@ -284,7 +283,10 @@ pub(super) fn incoming_relations<'db>(
                 // default, and a symmetrical relation has no reverse accessor: `person.friends`
                 // already holds the people on both sides of the relation.
                 let is_symmetrical = is_many_to_many
-                    && field.to.and_then(|reference| reference.as_str(db)) == Some("self")
+                    && field
+                        .to
+                        .and_then(Type::as_string_literal)
+                        .is_some_and(|reference| reference.value(db) == "self")
                     && metadata.symmetrical != Some(false);
                 let accessor_name = match related_name {
                     _ if is_symmetrical => None,
@@ -298,13 +300,7 @@ pub(super) fn incoming_relations<'db>(
                 } else if is_many_to_many {
                     // Both sides of the relation share the model of the intermediate table.
                     let through = match field.through {
-                        Some(through) => model_reference(
-                            db,
-                            &env,
-                            declaring,
-                            source,
-                            ModelReference::Type(through),
-                        ),
+                        Some(through) => model_reference(db, &env, declaring, source, through),
                         None => automatic_through_model(db, &env, source, field, related),
                     };
                     many_related_manager(db, &env, source_ty, through.unwrap_or_else(Type::unknown))
@@ -473,18 +469,15 @@ pub(super) fn related_model<'db>(
 }
 
 /// Return the model that `reference` denotes: a model class, the name of a model in the module of
-/// `declaring`, `"self"` for `model`, or `settings.AUTH_USER_MODEL` for the project's user model.
+/// `declaring`, or `"self"` for `model`.
 fn model_reference<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     declaring: StaticClassLiteral<'db>,
     model: StaticClassLiteral<'db>,
-    reference: ModelReference<'db>,
+    reference: Type<'db>,
 ) -> Option<Type<'db>> {
-    let to = match reference {
-        ModelReference::Type(to) => to,
-        ModelReference::UserModelSetting => return user_model(db, env),
-    };
+    let to = reference;
     let related = match to.as_string_literal() {
         Some(reference) if reference.value(db) == "self" => {
             return Some(Type::instance(db, env, model.default_specialization(db)));
@@ -499,19 +492,11 @@ fn model_reference<'db>(
             }
         }
         None => to,
-    };
-    model_instance(db, env, related)
-}
+    }
+    .to_instance_approximation(db, env)?;
 
-/// Return the instance type of `class`, if it is a model class.
-fn model_instance<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    class: Type<'db>,
-) -> Option<Type<'db>> {
-    let instance = class.to_instance_approximation(db, env)?;
-    let (model, _) = instance.nominal_class(db, env)?.static_class_literal(db)?;
-    is_model(db, model).then_some(instance)
+    let (related_class, _) = related.nominal_class(db, env)?.static_class_literal(db)?;
+    is_model(db, related_class).then_some(related)
 }
 
 /// Look up `name` in the `models` module of the app with the label `app_label`, for a reference
@@ -549,44 +534,6 @@ fn app_model_symbol<'db>(
             global_symbol(db, ProgramFile::new(db, module, env.program(db)), name)
                 .place
                 .ignore_possibly_undefined()
-        })
-}
-
-/// Return the model that Django's app registry holds under `reference`, `"<app label>.<model>"`,
-/// as in the `AUTH_USER_MODEL` setting.
-///
-/// The registry is the same wherever it is used, so unlike [`app_model_symbol`], this does not
-/// look near a particular file. We look in each of the project's `models` modules (see
-/// [`models_modules`]) whose package has the app label as its last component, which is the label
-/// that Django gives an app by default: the app `shop.library` has the label `library`, and its
-/// models are in `shop.library.models`.
-///
-/// An app that sets a different label in its `AppConfig` is not found, and neither are the apps
-/// of installed packages, such as `django.contrib.auth`.
-pub(super) fn registered_model<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    reference: &str,
-) -> Option<Type<'db>> {
-    let (app_label, name) = reference.split_once('.')?;
-    let program = env.program(db);
-    models_modules(db, env.resolver_environment(db))
-        .iter()
-        .map(|file| ProgramFile::new(db, *file, program))
-        .filter(|file| {
-            file_to_module(db, file.resolver_file(db)).is_some_and(|module| {
-                let module_name = module.name(db);
-                module_name.last_component() == "models"
-                    && module_name
-                        .parent()
-                        .is_some_and(|package| package.last_component() == app_label)
-            })
-        })
-        .find_map(|file| {
-            let model = global_symbol(db, file, name)
-                .place
-                .ignore_possibly_undefined()?;
-            model_instance(db, env, model)
         })
 }
 
@@ -669,7 +616,7 @@ fn refined_many_to_many_type<'db>(
     let field = own_model_fields(db, class)
         .iter()
         .find(|field| field.name == name)?;
-    let resolve = |current: Type<'db>, reference: Option<ModelReference<'db>>| {
+    let resolve = |current: Type<'db>, reference: Option<Type<'db>>| {
         if current.is_dynamic() {
             reference.and_then(|reference| model_reference(db, env, class, class, reference))
         } else {
@@ -681,7 +628,7 @@ fn refined_many_to_many_type<'db>(
         None if through.is_dynamic() => {
             automatic_through_model(db, env, class, field, refined_to.unwrap_or(to))
         }
-        reference => resolve(through, reference.map(ModelReference::Type)),
+        reference => resolve(through, reference),
     };
     if refined_to.is_none() && refined_through.is_none() {
         return None;
