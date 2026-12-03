@@ -35,6 +35,7 @@ use model::{
     date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
     parent_link_member, primary_key_member,
 };
+use project::setting;
 use queryset::{
     annotate_return_type, prefetch_related_return_type, report_values_list_arguments,
     values_return_type,
@@ -83,6 +84,9 @@ pub(in crate::types) fn synthesized_member<'db>(
     }
     if let Some(member) = related_manager_member(db, env, class, specialization, name) {
         return Some(member);
+    }
+    if let Some(setting) = setting(db, env, class, name) {
+        return Some(setting);
     }
 
     if name == "__init__" && is_model(db, class) {
