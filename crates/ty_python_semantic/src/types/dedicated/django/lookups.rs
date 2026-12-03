@@ -44,7 +44,7 @@ pub(super) enum ModelNameKind<'db> {
 impl ModelNameKind<'_> {
     /// Returns whether a row can have no value for this name, because the field allows NULL or
     /// because the row can have no related row.
-    pub(super) fn is_nullable(self) -> bool {
+    fn is_nullable(self) -> bool {
         match self {
             Self::Field { null, .. } => null,
             Self::ForwardRelation { null, is_many, .. } => null || is_many,
@@ -257,11 +257,11 @@ fn model_names<'db>(db: &'db dyn Db, model: StaticClassLiteral<'db>) -> ModelNam
 /// One name of a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PathStep<'a, 'db> {
-    pub(super) name: &'a str,
+    name: &'a str,
     /// The model that has the name and what the name refers to, or `None` for a name that we do
     /// not check: a name after a field that holds a value, after a relation whose related model
     /// we cannot resolve, or of a model whose names we do not all see.
-    pub(super) resolved: Option<(StaticClassLiteral<'db>, ModelNameKind<'db>)>,
+    resolved: Option<(StaticClassLiteral<'db>, ModelNameKind<'db>)>,
 }
 
 /// Why Django cannot resolve a path.
@@ -278,8 +278,8 @@ pub(super) enum PathError<'a, 'db> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ResolvedPath<'a, 'db> {
     /// The names up to the first name that cannot be resolved.
-    pub(super) steps: Box<[PathStep<'a, 'db>]>,
-    pub(super) error: Option<PathError<'a, 'db>>,
+    steps: Box<[PathStep<'a, 'db>]>,
+    error: Option<PathError<'a, 'db>>,
 }
 
 impl<'db> ResolvedPath<'_, 'db> {

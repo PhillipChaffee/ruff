@@ -283,7 +283,7 @@ pub(super) fn model_metadata<'db>(
 }
 
 /// Returns whether `meta`, the `Meta` configuration of the model `class`, makes it abstract.
-pub(super) fn is_abstract<'db>(
+fn is_abstract<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     class: StaticClassLiteral<'db>,
@@ -607,7 +607,7 @@ fn is_nullable_field_class<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>)
 /// `to_python()`, or `Any` if neither method has a return annotation. Any value can be assigned,
 /// because the field converts it when it is saved. A field class that declares its type
 /// arguments, as in `class ListField(models.CharField[list[str], list[str]])`, keeps them.
-pub(super) fn converted_field_type<'db>(
+fn converted_field_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     ty: Type<'db>,
