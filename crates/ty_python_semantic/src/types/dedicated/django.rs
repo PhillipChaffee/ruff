@@ -9,6 +9,7 @@ use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Ty
 use crate::{Db, ProgramEnvironment};
 
 mod fields;
+mod managers;
 mod model;
 mod relations;
 
@@ -16,8 +17,12 @@ pub(in crate::types) use fields::{
     is_nullable_field_instance, is_renamed_field, nullable_field_type,
 };
 use fields::{model_field_type, renamed_field};
+use managers::{ModelKeywords, model_keywords_method};
 pub(in crate::types) use model::synthesized_member_names;
-use model::{date_navigation_method, display_method, foreign_key_id_member, primary_key_member};
+use model::{
+    date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
+    primary_key_member,
+};
 pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
 
 /// Returns whether `class` is the known class `known` or a subclass of it.
@@ -55,13 +60,18 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
-    // Django does not create members with a private name.
+    if name == "__init__" && is_model(db, class) {
+        return init_method(db, env, class, specialization);
+    }
+    // Django does not create other members with a private name.
     if name.starts_with('_') || !is_model(db, class) {
         return None;
     }
     // A quick filter on the name of the members that depend on the fields of the model.
-    if !(matches!(name, "id" | "pk")
-        || name.ends_with("_id")
+    if !(matches!(
+        name,
+        "id" | "pk" | "DoesNotExist" | "MultipleObjectsReturned"
+    ) || name.ends_with("_id")
         || name.starts_with("get_") && name.ends_with("_display")
         || name.starts_with("get_next_by_")
         || name.starts_with("get_previous_by_"))
@@ -69,6 +79,7 @@ pub(in crate::types) fn synthesized_member<'db>(
         return renamed_field(db, class, specialization, name);
     }
     match name {
+        "DoesNotExist" | "MultipleObjectsReturned" => model_exception(db, env, class, name),
         "id" | "pk" => primary_key_member(db, env, class, specialization, name),
         _ => display_method(db, env, class, specialization, name)
             .or_else(|| date_navigation_method(db, env, class, specialization, name))
@@ -76,16 +87,23 @@ pub(in crate::types) fn synthesized_member<'db>(
     }
 }
 
-/// Return a more precise type for the member `name` of the class `class`, whose type according to
-/// the stubs is `ty`: a field that converts its values, or a relation field whose related model the
-/// stubs could not determine.
+/// Return a more precise type for the member `name` of the class `class`, specialized with
+/// `specialization`, whose type according to the stubs is `ty`: a field that converts its values,
+/// a relation field whose related model the stubs could not determine, or the `create()` and
+/// `update()` methods of a manager or queryset.
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     class: StaticClassLiteral<'db>,
+    specialization: Option<Specialization<'db>>,
     name: &str,
     ty: Type<'db>,
 ) -> Option<Type<'db>> {
+    if let Some(keywords) = ModelKeywords::of_method(name)
+        && let Some(method) = model_keywords_method(db, env, class, specialization, ty, keywords)
+    {
+        return Some(method);
+    }
     if !is_model(db, class) {
         return None;
     }
