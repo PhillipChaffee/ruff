@@ -34,7 +34,9 @@ use model::{
     PrimaryKeyMember, contributed_attribute_type, date_navigation_method, display_method,
     foreign_key_id_member, init_method, model_exception, parent_link_member, primary_key_member,
 };
-pub(in crate::types) use model::{is_automatic_primary_key_member, is_nullable_foreign_key_id};
+pub(in crate::types) use model::{
+    is_automatic_primary_key_member, is_nullable_foreign_key_id, synthesized_member_names,
+};
 use project::setting;
 pub(in crate::types) use project::type_alias_override;
 use queryset::{
@@ -64,7 +66,7 @@ fn is_django_file<'db>(db: &'db dyn Db, file: ProgramFile<'db>) -> bool {
 /// Returns whether `class` is a subclass of Django's `Model`.
 ///
 /// This is cached, because every member lookup on every class asks it before anything else.
-#[salsa::tracked(returns(copy), cycle_initial=|_, _, _| false, heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _| false, heap_size=ruff_memory_usage::heap_size)]
 pub(in crate::types) fn is_model<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> bool {
     class
         .iter_mro(db, None)

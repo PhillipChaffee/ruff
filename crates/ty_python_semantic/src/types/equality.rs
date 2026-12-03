@@ -8,6 +8,7 @@ use std::collections::hash_map::Entry;
 use std::ops::ControlFlow;
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use ty_python_core::definition::Definition;
 
 use crate::{AnalysisSettings, Db, Program, ProgramEnvironment, place::PlaceAndQualifiers};
@@ -19,6 +20,7 @@ use super::{
     bool::BoolError,
     cyclic::ActiveRecursionDetector,
     enums::{enum_member_literals, enum_metadata},
+    infer::RichCompareOperator,
     literal::{LiteralComparisonKind, WideLiteralComparison},
 };
 
@@ -335,13 +337,11 @@ impl<'db> ContainerElementEqualityEvaluator<'db> {
             return Ok(truthiness);
         }
 
-        let Some(result) = Type::try_call_rich_comparison_dunder(
+        let Some(result) = RichCompareOperator::Eq.try_call(
             db,
             &self.evaluator.env,
             left,
             right,
-            "__eq__",
-            "__eq__",
             MemberLookupPolicy::default(),
         ) else {
             return Ok(Truthiness::Ambiguous);
@@ -1454,8 +1454,7 @@ fn evaluate_intersection_left<'db>(
     let mut any_true = false;
     let mut any_false = false;
     let mut any_ambiguous = false;
-    let mut any_narrowing = false;
-    let mut builder = IntersectionBuilder::new(db, &evaluator.env).add_positive(original);
+    let mut narrowed_types = SmallVec::<[_; 1]>::new();
 
     for element in positive {
         match evaluator.evaluate(*element, other, branch, operator) {
@@ -1474,14 +1473,13 @@ fn evaluate_intersection_left<'db>(
                     return ComparisonResult::Ambiguous;
                 }
 
-                any_narrowing = true;
-                builder.add_positive_in_place(narrowed);
+                narrowed_types.push(narrowed);
             }
             ComparisonResult::Ambiguous => any_ambiguous = true,
         }
     }
 
-    if any_ambiguous || (any_narrowing && (any_true || any_false)) {
+    if any_ambiguous || (!narrowed_types.is_empty() && (any_true || any_false)) {
         return ComparisonResult::Ambiguous;
     }
 
@@ -1489,7 +1487,12 @@ fn evaluate_intersection_left<'db>(
         (true, false) => ComparisonResult::AlwaysTrue,
         (false, true) => ComparisonResult::AlwaysFalse,
         (true, true) => ComparisonResult::Ambiguous,
-        (false, false) => ComparisonResult::CanNarrow(builder.build()),
+        (false, false) => ComparisonResult::CanNarrow(
+            IntersectionBuilder::new(db, &evaluator.env)
+                .add_positive(original)
+                .positive_elements(narrowed_types)
+                .build(),
+        ),
     }
 }
 
@@ -1894,6 +1897,7 @@ enum KnownComparisonSemantics {
     Str,
     Bytes,
     Tuple,
+    List,
     Dict,
 }
 
@@ -2036,7 +2040,7 @@ impl KnownComparisonSemantics {
 }
 
 /// Classify the implementation once per class so every enum member can reuse it.
-#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
 fn class_comparison_semantics<'db>(
     db: &'db dyn Db,
     program: Program<'db>,
@@ -2047,23 +2051,14 @@ fn class_comparison_semantics<'db>(
     let dunder = lookup_dunder(db, env, class, operator.dunder())?;
 
     if dunder.place.is_undefined() {
-        if operator == ComparisonOperator::Inequality {
-            let equality = lookup_dunder(db, env, class, "__eq__")?;
-            // `tuple.__ne__` delegates to its builtin equality implementation.
-            let tuple_equality = lookup_dunder(
-                db,
-                env,
-                KnownClass::Tuple.to_class_literal(db, env),
-                "__eq__",
-            )?;
-            if same_member_implementation(db, equality, tuple_equality) {
-                return Some(KnownComparisonSemantics::Tuple);
+        return match operator {
+            ComparisonOperator::Equality => Some(KnownComparisonSemantics::Object),
+            // Typeshed omits `__ne__` for builtins like `list`, `tuple`, and `dict` whose
+            // inequality negates equality. Custom equality remains unknown.
+            ComparisonOperator::Inequality => {
+                class_comparison_semantics(db, program, class, ComparisonOperator::Equality)
             }
-            if !equality.place.is_undefined() {
-                return None;
-            }
-        }
-        return Some(KnownComparisonSemantics::Object);
+        };
     }
 
     for (known_class, semantics) in [
@@ -2071,6 +2066,7 @@ fn class_comparison_semantics<'db>(
         (KnownClass::Str, KnownComparisonSemantics::Str),
         (KnownClass::Bytes, KnownComparisonSemantics::Bytes),
         (KnownClass::Tuple, KnownComparisonSemantics::Tuple),
+        (KnownClass::List, KnownComparisonSemantics::List),
         (KnownClass::Dict, KnownComparisonSemantics::Dict),
     ] {
         if same_member_implementation(

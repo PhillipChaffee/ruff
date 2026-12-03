@@ -2,6 +2,7 @@
 //! methods, parent links, exceptions and `__init__`.
 
 use ruff_python_ast::name::Name;
+use ruff_python_stdlib::identifiers::is_identifier;
 use rustc_hash::FxHashSet;
 use ty_module_resolver::KnownModule;
 use ty_python_core::place_table;
@@ -12,12 +13,12 @@ use crate::types::class::{ClassLiteral, DynamicClassAnchor, DynamicClassLiteral}
 use crate::types::member::class_member;
 use crate::types::{
     BindingContext, BoundTypeVarInstance, ClassBase, ClassType, GenericContext, KnownClass,
-    Parameter, Parameters, SelfTypeVarOrigin, Signature, Specialization, StaticClassLiteral, Type,
-    UnionType,
+    MemberLookupPolicy, Parameter, Parameters, SelfTypeVarOrigin, Signature, Specialization,
+    StaticClassLiteral, Type, UnionType,
 };
 use crate::{Db, ProgramEnvironment};
 
-use super::fields::{Field, model_field_type, model_metadata, own_model_fields};
+use super::fields::{Field, is_field_type, model_field_type, model_metadata, own_model_fields};
 use super::managers::ModelKeywords;
 use super::project::project_models;
 use super::relations::{is_foreign_key, refined_field_type, related_model};
@@ -717,6 +718,56 @@ pub(super) fn display_method<'db>(
     Some(Type::function_like_callable(db, signature))
 }
 
+/// List the names that Django generates for a model.
+pub(in crate::types) fn synthesized_member_names<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    receiver: Type<'db>,
+) -> Vec<Name> {
+    let Some(class) = (match receiver {
+        Type::NominalInstance(instance) => Some(instance.class(db, env)),
+        Type::SubclassOf(subclass) => subclass.subclass_of().into_class(db, env),
+        _ => receiver.to_class_type(db),
+    }) else {
+        return Vec::new();
+    };
+
+    let mut names = vec![Name::new_static("id"), Name::new_static("pk")];
+    for (base, specialization) in class
+        .iter_mro(db)
+        .filter_map(ClassBase::into_class)
+        .take_while(|base| !base.is_known(db, KnownClass::DjangoModel))
+        .filter_map(|base| base.static_class_literal(db))
+    {
+        for field in own_model_fields(db, base) {
+            let name = field.name.as_str();
+            if field.metadata.has_choices {
+                names.push(Name::concat(&["get_", name, "_display"]));
+            }
+            if field.has_date_navigation_methods(db, env) {
+                names.push(Name::concat(&["get_next_by_", name]));
+                names.push(Name::concat(&["get_previous_by_", name]));
+            }
+            let field_ty = field.ty.apply_optional_specialization(db, specialization);
+            if is_field_type(db, env, field_ty, KnownClass::DjangoForeignKey) {
+                names.push(Name::concat(&[name, "_id"]));
+            }
+        }
+    }
+
+    names.retain(|name| {
+        if !is_identifier(name) {
+            return false;
+        }
+
+        !class
+            .class_member(db, env, name, MemberLookupPolicy::REQUIRE_CONCRETE)
+            .place
+            .is_undefined()
+    });
+    names
+}
+
 /// Synthesize `get_next_by_<field>()` and `get_previous_by_<field>()` for non-nullable date fields.
 pub(super) fn date_navigation_method<'db>(
     db: &'db dyn Db,
@@ -731,13 +782,7 @@ pub(super) fn date_navigation_method<'db>(
     let field = own_model_fields(db, class)
         .iter()
         .find(|field| field.name == field_name)?;
-    if field.metadata.null {
-        return None;
-    }
-    // We add these methods for all field types that inherit from `DateField`, like `DateTimeField`.
-    let date_field = KnownClass::DjangoDateField.try_to_class_literal(db, env)?;
-    let field_class = field.ty.nominal_class(db, env)?;
-    if !field_class.is_subtype_of_class_literal(db, date_field.into()) {
+    if !field.has_date_navigation_methods(db, env) {
         return None;
     }
 

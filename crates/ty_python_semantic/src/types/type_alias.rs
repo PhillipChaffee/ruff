@@ -23,7 +23,6 @@ use crate::{
 };
 use ty_python_core::{
     definition::{Definition, DefinitionKind},
-    scope::ScopeId,
     semantic_index,
 };
 
@@ -199,7 +198,7 @@ pub struct PEP695TypeAliasType<'db> {
     pub name: Name,
 
     #[returns(copy)]
-    rhs_scope: ScopeId<'db>,
+    definition: Definition<'db>,
 
     #[returns(copy)]
     pub(super) specialization: Option<Specialization<'db>>,
@@ -222,18 +221,20 @@ fn walk_pep_695_type_alias<'db, V: visitor::TypeVisitor<'db> + ?Sized>(
 
 #[salsa::tracked]
 impl<'db> PEP695TypeAliasType<'db> {
-    fn definition(self, db: &'db dyn Db) -> Definition<'db> {
-        let scope = self.rhs_scope(db);
-        let type_alias_stmt_node = scope.node(db).expect_type_alias();
-        semantic_index(db, scope.program_file(db)).expect_single_definition(type_alias_stmt_node)
+    /// The alias at its declaration, without specialization or pending materialization.
+    pub(super) fn unspecialized(self, db: &'db dyn Db) -> Self {
+        if self.specialization(db).is_none() && self.materialization_kind(db).is_none() {
+            return self;
+        }
+        Self::new(db, self.name(db), self.definition(db), None, None)
     }
 
     /// The RHS type of a PEP-695 style type alias with specialization applied.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, id, _| Type::divergent_alias(id),
+        cycle_initial=|_, id, _, _| Type::divergent_alias(id),
         cycle_fn=|db: &'db dyn Db, cycle, previous: &Type<'db>, value: Type<'db>, alias: PEP695TypeAliasType<'db>| {
-            let env = ProgramEnvironment::from_scope(alias.rhs_scope(db));
+            let env = ProgramEnvironment::from_definition(alias.definition(db));
             value.cycle_normalized(db, &env, *previous, cycle)
         },
         heap_size=ruff_memory_usage::heap_size
@@ -246,21 +247,19 @@ impl<'db> PEP695TypeAliasType<'db> {
     /// Returns `Divergent` if the type alias is defined cyclically.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, id, _| Type::divergent_alias(id),
+        cycle_initial=|_, id, _, _| Type::divergent_alias(id),
         cycle_fn=|db: &'db dyn Db, cycle, previous: &Type<'db>, value: Type<'db>, alias: PEP695TypeAliasType<'db>| {
-            let env = ProgramEnvironment::from_scope(alias.rhs_scope(db));
+            let env = ProgramEnvironment::from_definition(alias.definition(db));
             value.cycle_normalized(db, &env, *previous, cycle)
         },
         heap_size=ruff_memory_usage::heap_size
     )]
     pub(super) fn raw_value_type(self, db: &'db dyn Db) -> Type<'db> {
-        let scope = self.rhs_scope(db);
-        let program_file = scope.program_file(db);
-        let python_file = program_file.python_file(db);
-        let module = parsed_module(db, python_file).load(db);
-        let type_alias_stmt_node = scope.node(db).expect_type_alias();
         let definition = self.definition(db);
-
+        let DefinitionKind::TypeAlias(type_alias_stmt_node) = definition.kind(db) else {
+            return Type::unknown();
+        };
+        let module = parsed_module(db, definition.python_file(db)).load(db);
         definition_expression_type(db, definition, &type_alias_stmt_node.node(&module).value)
     }
 
@@ -282,7 +281,7 @@ impl<'db> PEP695TypeAliasType<'db> {
                 PEP695TypeAliasType::new(
                     db,
                     self.name(db),
-                    self.rhs_scope(db),
+                    self.definition(db),
                     Some(specialization),
                     self.materialization_kind(db),
                 )
@@ -290,23 +289,16 @@ impl<'db> PEP695TypeAliasType<'db> {
         }
     }
 
-    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
     pub(crate) fn generic_context(self, db: &'db dyn Db) -> Option<GenericContext<'db>> {
-        let scope = self.rhs_scope(db);
-        let program_file = scope.program_file(db);
-        let python_file = program_file.python_file(db);
-        let parsed = parsed_module(db, python_file).load(db);
-        let type_alias_stmt_node = scope.node(db).expect_type_alias();
-
-        type_alias_stmt_node
-            .node(&parsed)
-            .type_params
-            .as_ref()
-            .and_then(|type_params| {
-                let index = semantic_index(db, program_file);
-                let definition = index.expect_single_definition(type_alias_stmt_node);
-                GenericContext::from_type_params(db, index, definition, type_params)
-            })
+        let definition = self.definition(db);
+        let DefinitionKind::TypeAlias(type_alias_stmt_node) = definition.kind(db) else {
+            return None;
+        };
+        let parsed = parsed_module(db, definition.python_file(db)).load(db);
+        let type_params = type_alias_stmt_node.node(&parsed).type_params.as_ref()?;
+        let index = semantic_index(db, definition.program_file(db));
+        GenericContext::from_type_params(db, index, definition, type_params)
     }
 }
 
@@ -362,7 +354,7 @@ impl<'db> ManualPEP695TypeAliasType<'db> {
     /// Computed lazily from the definition with specialization applied.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, id, _| Type::divergent_alias(id),
+        cycle_initial=|_, id, _, _| Type::divergent_alias(id),
         cycle_fn=|db: &'db dyn Db, cycle, previous: &Type<'db>, value: Type<'db>, alias: ManualPEP695TypeAliasType<'db>| {
             let env = ProgramEnvironment::from_definition(alias.definition(db));
             value.cycle_normalized(db, &env, *previous, cycle)
@@ -381,7 +373,7 @@ impl<'db> ManualPEP695TypeAliasType<'db> {
     /// struct's identity. Returns `Divergent` if the type alias is defined cyclically.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, id, _| Type::divergent_alias(id),
+        cycle_initial=|_, id, _, _| Type::divergent_alias(id),
         cycle_fn=|db: &'db dyn Db, cycle, previous: &Type<'db>, value: Type<'db>, alias: ManualPEP695TypeAliasType<'db>| {
             let env = ProgramEnvironment::from_definition(alias.definition(db));
             value.cycle_normalized(db, &env, *previous, cycle)
@@ -423,7 +415,7 @@ impl<'db> ManualPEP695TypeAliasType<'db> {
         )
     }
 
-    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
     pub(crate) fn generic_context(self, db: &'db dyn Db) -> Option<GenericContext<'db>> {
         let definition = self.definition(db);
         let file = definition.program_file(db);
@@ -490,7 +482,7 @@ fn apply_type_alias_specialization<'db>(
 /// inferred body in the key leaves its inference and unguarded cycle recovery in the caller.
 #[salsa::tracked(
     returns(copy),
-    cycle_initial=|_, id, _, _| Type::divergent(id),
+    cycle_initial=|_, id, _, _, _| Type::divergent(id),
     cycle_fn=|db, cycle, previous: &Type<'db>, value: Type<'db>, specialization: Specialization<'db>, _| {
         let env = ProgramEnvironment::from_program(specialization.generic_context(db).program(db));
         value.cycle_normalized_impl(db, &env, *previous, cycle)
@@ -551,7 +543,7 @@ impl<'db> TypeAliasType<'db> {
     fn cycle_summary(self, db: &'db dyn Db) -> &'db AliasCycleSummary<'db> {
         #[salsa::tracked(
             returns(ref),
-            cycle_initial=|_, id, _, ()| AliasCycleSummary { cycle: Some(Type::divergent_alias(id)), ..AliasCycleSummary::default() },
+            cycle_initial=|_, id, _, _, ()| AliasCycleSummary { cycle: Some(Type::divergent_alias(id)), ..AliasCycleSummary::default() },
             heap_size=ruff_memory_usage::heap_size
         )]
         fn cycle_summary<'db>(
@@ -649,12 +641,7 @@ impl<'db> TypeAliasType<'db> {
         let Some(materialization_kind) = self.materialization_kind(db) else {
             return value_type;
         };
-        let env = match alias {
-            TypeAliasType::PEP695(alias) => ProgramEnvironment::from_scope(alias.rhs_scope(db)),
-            TypeAliasType::ManualPEP695(alias) => {
-                ProgramEnvironment::from_definition(alias.definition(db))
-            }
-        };
+        let env = ProgramEnvironment::from_definition(alias.definition(db));
         value_type.materialize(
             db,
             materialization_kind,
@@ -669,7 +656,7 @@ impl<'db> TypeAliasType<'db> {
     /// without losing its materialization polarity.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, _, alias: TypeAliasType<'db>, _| Type::TypeAlias(alias),
+        cycle_initial=|_, _, _, alias: TypeAliasType<'db>, _| Type::TypeAlias(alias),
         heap_size=ruff_memory_usage::heap_size
     )]
     fn materialized_value_type(
@@ -696,14 +683,11 @@ impl<'db> TypeAliasType<'db> {
     /// Returns the alias without an applied specialization or pending materialization.
     pub(super) fn unspecialized(self, db: &'db dyn Db) -> Self {
         match self {
-            TypeAliasType::PEP695(alias) => TypeAliasType::PEP695(PEP695TypeAliasType::new(
-                db,
-                alias.name(db),
-                alias.rhs_scope(db),
-                None,
-                None,
-            )),
+            TypeAliasType::PEP695(alias) => TypeAliasType::PEP695(alias.unspecialized(db)),
             TypeAliasType::ManualPEP695(alias) => {
+                if alias.specialization(db).is_none() && alias.materialization_kind(db).is_none() {
+                    return self;
+                }
                 TypeAliasType::ManualPEP695(ManualPEP695TypeAliasType::new(
                     db,
                     alias.name(db),
@@ -736,7 +720,7 @@ impl<'db> TypeAliasType<'db> {
             TypeAliasType::PEP695(alias) => TypeAliasType::PEP695(PEP695TypeAliasType::new(
                 db,
                 alias.name(db),
-                alias.rhs_scope(db),
+                alias.definition(db),
                 alias.specialization(db),
                 materialization_kind,
             )),
@@ -899,7 +883,7 @@ impl<'db> TypeAliasType<'db> {
             Self::PEP695(alias) => Self::PEP695(PEP695TypeAliasType::new(
                 db,
                 alias.name(db),
-                alias.rhs_scope(db),
+                alias.definition(db),
                 Some(mapped),
                 alias.materialization_kind(db),
             )),
@@ -953,7 +937,7 @@ impl<'db> TypeAliasType<'db> {
     /// formal `T` still describes `list[T]`, not the specialized `list[int]`.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, _, _, _| VarianceTerm::BIVARIANT,
+        cycle_initial=|_, _, _, _, _| VarianceTerm::BIVARIANT,
         heap_size=ruff_memory_usage::heap_size
     )]
     pub(in crate::types) fn variance_equation(
@@ -1017,15 +1001,9 @@ impl<'db> QualifiedTypeAliasName<'db> {
     /// Returns the components of the qualified name of this type alias, excluding the alias itself.
     ///
     /// For example, calling this method on a type alias `D` inside a class `C` in module `a.b`
-    /// would return `["a", "b", "C"]`.
+    /// would return `["a.b", "C"]`.
     pub(crate) fn components_excluding_self(&self) -> Vec<String> {
-        let definition = self.definition;
-        let file = definition.program_file(self.db);
-        let file_scope_id = definition.file_scope(self.db);
-
-        // Type aliases are defined directly in their enclosing scope (no body scope like classes),
-        // so we don't skip any ancestor scopes.
-        qualified_name_components_from_scope(self.db, file, file_scope_id, 0)
+        qualified_name_components_from_scope(self.db, self.definition.scope_id(self.db))
     }
 }
 

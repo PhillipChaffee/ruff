@@ -46,6 +46,15 @@ pub(super) struct Field<'db> {
 }
 
 impl<'db> Field<'db> {
+    /// Non-nullable `DateField` subclasses, including `DateTimeField`, support date navigation.
+    pub(super) fn has_date_navigation_methods(
+        &self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> bool {
+        !self.metadata.null && is_field_type(db, env, self.ty, KnownClass::DjangoDateField)
+    }
+
     /// Create a field from its definition in the body of a model, or return `None` if the
     /// definition does not assign a Django field.
     ///
@@ -218,6 +227,20 @@ pub(super) fn own_model_fields<'db>(
             Field::from_definition(db, &env, &module, name.clone(), definition)
         })
         .collect()
+}
+
+/// Whether `ty` is an instance of the Django field class `kind`, or of a subclass of it.
+pub(super) fn is_field_type<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    ty: Type<'db>,
+    kind: KnownClass,
+) -> bool {
+    let Some(field_class) = kind.try_to_class_literal(db, env) else {
+        return false;
+    };
+    ty.nominal_class(db, env)
+        .is_some_and(|class| class.is_subtype_of_class_literal(db, field_class.into()))
 }
 
 /// Whether `ty` is an instance of a Django field class.

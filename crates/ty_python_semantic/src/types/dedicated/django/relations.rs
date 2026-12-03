@@ -165,7 +165,7 @@ fn declares_member<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>, name: &
 /// Book.objects.filter(wishers__id=1)
 /// BookProxy.objects.filter(wishers__id=1)
 /// ```
-#[salsa::tracked(returns(ref), cycle_initial=|_, _, _| IncomingRelations::default(), heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(ref), cycle_initial=|_, _, _, _| IncomingRelations::default(), heap_size=ruff_memory_usage::heap_size)]
 pub(super) fn incoming_relations<'db>(
     db: &'db dyn Db,
     class: StaticClassLiteral<'db>,

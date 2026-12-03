@@ -17,7 +17,8 @@ pub(crate) use self::static_literal::{
     expanded_class_base_entries,
 };
 pub(super) use self::typed_dict::{
-    DynamicTypedDictAnchor, DynamicTypedDictLiteral, synthesized_typed_dict_class_member,
+    DynamicTypedDictAnchor, DynamicTypedDictLiteral, TypedDictGetOverloads,
+    synthesized_typed_dict_class_member,
 };
 use super::dedicated::pydantic;
 use super::display;
@@ -31,6 +32,7 @@ use crate::place::{
 };
 use crate::reachability::{DeclarationsIteratorExtension, ReachabilityConstraintsExtension};
 use crate::types::callable::CallableTypeKind;
+use crate::types::constraints::projection::ProjectionError;
 use crate::types::constraints::{
     ConstraintSet, ConstraintSetBuilder, IteratorConstraintsExtension,
 };
@@ -52,8 +54,8 @@ use crate::types::typevar::TypeVarSet;
 use crate::types::variance::VarianceOrigin;
 use crate::types::{
     ApplyTypeMappingVisitor, CallableType, CallableTypes, DataclassFlags, DataclassParams,
-    ErrorContext, ErrorContextTree, FindLegacyTypeVarsVisitor, IntersectionType, TypeContext,
-    TypeMapping, TypingModule, UnionBuilder, VarianceInferable, VarianceTerm,
+    ErrorContext, FindLegacyTypeVarsVisitor, IntersectionType, RecursiveTypeNormalizer,
+    TypeContext, TypeMapping, TypingModule, UnionBuilder, VarianceInferable, VarianceTerm,
 };
 use crate::{
     Db, FxIndexMap, FxIndexSet, FxOrderSet,
@@ -68,6 +70,7 @@ use ruff_python_ast::name::Name;
 use ruff_python_ast::{self as ast, NodeIndex};
 use ruff_text_size::{Ranged, TextRange};
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use ty_python_core::ProgramFile;
 use ty_python_core::definition::Definition;
 use ty_python_core::scope::ScopeId;
@@ -208,7 +211,7 @@ impl<'db> CodeGeneratorKind<'db> {
 
         #[salsa::tracked(
             returns(copy),
-            cycle_initial=|_, _, _| None,
+            cycle_initial=|_, _, _, _| None,
             heap_size=ruff_memory_usage::heap_size
         )]
         fn code_generator_of_static_class<'db>(
@@ -270,7 +273,7 @@ impl<'db> CodeGeneratorKind<'db> {
     fn from_dynamic_class(db: &'db dyn Db, class: DynamicClassLiteral<'db>) -> Option<Self> {
         #[salsa::tracked(
             returns(copy),
-            cycle_initial=|_, _, _| None,
+            cycle_initial=|_, _, _, _| None,
             heap_size=ruff_memory_usage::heap_size
         )]
         fn code_generator_of_dynamic_class<'db>(
@@ -383,13 +386,13 @@ impl<'db> CodeGeneratorKind<'db> {
     ///
     /// C(value=42)
     /// ```
-    fn synthesizes_constructor_signature_from_fields(
+    pub(super) fn synthesizes_constructor_signature_from_fields(
         self,
         db: &'db dyn Db,
         class: StaticClassLiteral<'db>,
     ) -> bool {
         match self {
-            Self::DataclassLike(_) => true,
+            Self::DataclassLike(_) => class.has_dataclass_param(db, self, DataclassFlags::INIT),
             Self::Pydantic(_) => pydantic::synthesizes_constructor_signature_from_fields(db, class),
             Self::NamedTuple | Self::TypedDict => false,
         }
@@ -442,19 +445,19 @@ impl<'db> GenericAlias<'db> {
         ))
     }
 
-    pub(super) fn recursive_type_normalized_impl(
+    pub(super) fn normalize_recursive(
         self,
         db: &'db dyn Db,
-        env: &ProgramEnvironment<'db>,
-        div: Type<'db>,
+        normalizer: &mut RecursiveTypeNormalizer<'_, 'db>,
         nested: bool,
     ) -> Option<Self> {
-        Some(Self::new(
-            db,
-            self.origin(db),
-            self.specialization(db)
-                .recursive_type_normalized_impl(db, env, div, nested)?,
-        ))
+        let original = self.specialization(db);
+        let normalized = original.normalize_recursive(db, normalizer, nested)?;
+        if normalized == original {
+            Some(self)
+        } else {
+            Some(Self::new(db, self.origin(db), normalized))
+        }
     }
 
     pub(crate) fn definition(self, db: &'db dyn Db) -> Definition<'db> {
@@ -545,7 +548,7 @@ impl<'db> GenericAlias<'db> {
     /// Resolve this alias's ancestors in MRO order with its type arguments applied.
     #[salsa::tracked(
         returns(as_ref),
-        cycle_initial=|db, _, alias: GenericAlias<'db>| {
+        cycle_initial=|db, _, _, alias: GenericAlias<'db>| {
             let origin = alias.origin(db);
             let env = ProgramEnvironment::from_scope(origin.body_scope(db));
             Err(Box::new(StaticMroError::cycle(
@@ -562,6 +565,9 @@ impl<'db> GenericAlias<'db> {
     ) -> Result<Box<[ClassBase<'db>]>, Box<StaticMroError<'db>>> {
         let origin = self.origin(db);
         tracing::trace!("GenericAlias::try_mro_ancestors: {}", origin.name(db));
+        if let Some(ancestors) = self.try_specialize_origin_mro(db) {
+            return Ok(ancestors);
+        }
         Mro::ancestors_of_static_class(
             db,
             origin,
@@ -571,12 +577,88 @@ impl<'db> GenericAlias<'db> {
         .map_err(Box::new)
     }
 
+    /// Reuse a known class's unspecialized MRO to compute this alias's ancestors.
+    ///
+    /// For example, in the MRO of `list[str]`, `MutableSequence[_T]` becomes
+    /// `MutableSequence[str]` while `Container[Any]` stays unchanged.
+    ///
+    /// Returns `None` if the class or specialization requires a fresh C3 merge.
+    fn try_specialize_origin_mro(self, db: &'db dyn Db) -> Option<Box<[ClassBase<'db>]>> {
+        let origin = self.origin(db);
+        let specialization = self.specialization(db);
+        if origin.known(db).is_none()
+            || specialization.materialization_kind(db).is_some()
+            || specialization.tuple_runtime_element_specialization(db) != specialization
+            || origin.generic_context(db) != Some(specialization.generic_context(db))
+            || !origin.can_specialize_mro_by_prefix(db)
+        {
+            return None;
+        }
+
+        let ancestors = origin.try_mro_ancestors(db, None).ok()?;
+        let arguments = specialization.types(db);
+        ancestors
+            .iter()
+            .map(|&base| match base {
+                ClassBase::Class(ClassType::Generic(alias)) => {
+                    let original = alias.specialization(db);
+                    let types = original.types(db);
+                    if types == [Type::any()] {
+                        return Some(base);
+                    }
+                    let prefix = arguments.get(..types.len())?;
+                    let specialized = original.generic_context(db).specialize(db, prefix);
+                    Some(ClassBase::Class(
+                        Self::new(db, alias.origin(db), specialized).into(),
+                    ))
+                }
+                ClassBase::Generic | ClassBase::Protocol | ClassBase::Class(_) => Some(base),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether this base takes the subclass's leading type parameters in order
+    /// or fixes its sole argument to `Any`.
+    ///
+    /// For example, `Mapping[K, V]` forwards just `K` to `Collection[K]`.
+    /// `Collection[K]` in turn inherits `Container[Any]` regardless of `K`.
+    ///
+    /// We only forward ordinary type variables without bounds, constraints, or
+    /// defaults. A fixed `Any` also works when the base's parameter has a default.
+    fn has_prefix_or_any_arguments(self, db: &'db dyn Db, subclass: GenericContext<'db>) -> bool {
+        let specialization = self.specialization(db);
+        let context = specialization.generic_context(db);
+        let arguments = specialization.types(db);
+        let parameters = subclass.variables(db);
+        if specialization.materialization_kind(db).is_some()
+            || specialization.tuple(db).is_some()
+            || self.origin(db).generic_context(db) != Some(context)
+            || context.len(db) != arguments.len()
+            || !parameters.clone().all(|v| v.typevar(db).is_simple(db))
+        {
+            return false;
+        }
+
+        if arguments == [Type::any()] {
+            return context
+                .variables(db)
+                .all(|v| !v.is_paramspec(db) && !v.is_typevartuple(db));
+        }
+
+        parameters
+            .take(arguments.len())
+            .map(Type::TypeVar)
+            .eq(arguments.iter().copied())
+            && context.variables(db).all(|v| v.typevar(db).is_simple(db))
+    }
+
     /// Compose each type argument's variance with its formal parameter's variance. Inferred
     /// parameters refer to the unspecialized class equation, keeping references such as
     /// `P[list[T]]` finite without expanding specialized class bodies.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, _, _, _| VarianceTerm::BIVARIANT,
+        cycle_initial=|_, _, _, _, _| VarianceTerm::BIVARIANT,
         heap_size=ruff_memory_usage::heap_size
     )]
     pub(in crate::types) fn variance_equation(
@@ -718,18 +800,6 @@ impl<'db> ClassLiteral<'db> {
                 }
             }
         }
-    }
-
-    /// Return whether this class directly or indirectly inherits from an explicit `Any` base.
-    pub(super) fn inherits_from_explicit_any(self, db: &'db dyn Db) -> bool {
-        if let Some(class) = self.as_static()
-            && (class.known(db).is_some() || !class.has_explicit_bases(db))
-        {
-            return false;
-        }
-
-        self.instance_flags(db)
-            .contains(ClassInstanceFlags::INHERITS_FROM_EXPLICIT_ANY)
     }
 
     /// Returns the metaclass of this class.
@@ -1226,12 +1296,21 @@ impl<'db> ClassType<'db> {
         div: Type<'db>,
         nested: bool,
     ) -> Option<Self> {
+        self.normalize_recursive(db, &mut RecursiveTypeNormalizer::new(env, div), nested)
+    }
+
+    pub(super) fn normalize_recursive(
+        self,
+        db: &'db dyn Db,
+        normalizer: &mut RecursiveTypeNormalizer<'_, 'db>,
+        nested: bool,
+    ) -> Option<Self> {
         match self {
             Self::NonGeneric(class) => Some(Self::NonGeneric(
-                class.recursive_type_normalized_impl(db, env, div, nested)?,
+                class.recursive_type_normalized_impl(db, normalizer.env, normalizer.div, nested)?,
             )),
             Self::Generic(generic) => Some(Self::Generic(
-                generic.recursive_type_normalized_impl(db, env, div, nested)?,
+                generic.normalize_recursive(db, normalizer, nested)?,
             )),
         }
     }
@@ -1527,7 +1606,7 @@ impl<'db> ClassType<'db> {
         let checker = TypeRelationChecker::new(
             env,
             relation,
-            &constraints,
+            constraints.unlimited(),
             TypeVarSet::None,
             &relation_visitor,
             &disjointness_visitor,
@@ -1645,7 +1724,7 @@ impl<'db> ClassType<'db> {
     /// Returns `None` if this class does not have any disjoint bases in its MRO.
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, _, _| None,
+        cycle_initial=|_, _, _, _| None,
         heap_size=ruff_memory_usage::heap_size
     )]
     pub(super) fn nearest_disjoint_base(self, db: &'db dyn Db) -> Option<DisjointBase<'db>> {
@@ -1655,84 +1734,66 @@ impl<'db> ClassType<'db> {
     }
 
     /// Return `true` if this class could exist in the MRO of `other`.
-    fn could_exist_in_mro_of(
-        self,
-        db: &'db dyn Db,
-        env: &ProgramEnvironment<'db>,
-        other: Self,
-        constraints: &ConstraintSetBuilder<'db>,
-    ) -> bool {
-        self.could_exist_in_mro_of_impl(db, other, |this, other| {
-            this.is_disjoint_from(db, env, other, constraints, TypeVarSet::None)
-                .is_always_satisfied(db, env, TypeVarSet::None)
-        })
-    }
-
-    /// Like [`ClassType::could_exist_in_mro_of`], but reuses an active disjointness checker for
-    /// nested specialization checks so recursive class graphs keep the same cycle guard.
-    pub(super) fn could_exist_in_mro_of_with_disjointness_checker<'c>(
-        self,
-        db: &'db dyn Db,
-        env: &ProgramEnvironment<'db>,
-        other: Self,
-        checker: &DisjointnessChecker<'_, 'c, 'db>,
-    ) -> bool {
-        self.could_exist_in_mro_of_impl(db, other, |this, other| {
-            checker
-                .check_specialization_pair(db, this, other)
-                .is_always_satisfied(db, env, checker.inferable)
-        })
-    }
-
-    fn could_exist_in_mro_of_impl(
+    /// Nested specialization checks reuse the active disjointness checker's cycle guard.
+    pub(super) fn could_exist_in_mro_of(
         self,
         db: &'db dyn Db,
         other: Self,
-        specializations_are_disjoint: impl Fn(Specialization<'db>, Specialization<'db>) -> bool,
-    ) -> bool {
-        other
-            .iter_mro(db)
-            .filter_map(ClassBase::into_class)
-            .any(|class| match (self, class) {
+        checker: &DisjointnessChecker<'_, '_, 'db>,
+    ) -> Result<bool, ProjectionError> {
+        for class in other.iter_mro(db).filter_map(ClassBase::into_class) {
+            let found = match (self, class) {
                 (ClassType::NonGeneric(this_class), ClassType::NonGeneric(other_class)) => {
                     this_class == other_class
                 }
                 (ClassType::Generic(this_alias), ClassType::Generic(other_alias)) => {
                     this_alias.origin(db) == other_alias.origin(db)
-                        && !specializations_are_disjoint(
-                            this_alias.specialization(db),
+                        && !this_alias.specialization(db).is_disjoint_from(
+                            db,
                             other_alias.specialization(db),
-                        )
+                            checker,
+                        )?
                 }
                 (ClassType::NonGeneric(_), ClassType::Generic(_))
                 | (ClassType::Generic(_), ClassType::NonGeneric(_)) => false,
-            })
+            };
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn has_incompatible_generic_base(
         self,
         db: &'db dyn Db,
         other: Self,
-        specializations_are_disjoint: impl Fn(Specialization<'db>, Specialization<'db>) -> bool,
-    ) -> bool {
+        checker: &DisjointnessChecker<'_, '_, 'db>,
+    ) -> Result<bool, ProjectionError> {
         let other_generic_bases: Vec<_> = other
             .iter_mro(db)
             .filter_map(ClassBase::into_class)
             .filter_map(ClassType::into_generic_alias)
             .collect();
 
-        self.iter_mro(db)
+        for self_alias in self
+            .iter_mro(db)
             .filter_map(ClassBase::into_class)
             .filter_map(ClassType::into_generic_alias)
-            .any(|self_alias| {
-                other_generic_bases.iter().any(|other_alias| {
-                    self_alias.origin(db) == other_alias.origin(db)
-                        && specializations_are_disjoint(
-                            self_alias.specialization(db),
-                            other_alias.specialization(db),
-                        )
-                })
-            })
+        {
+            for other_alias in &other_generic_bases {
+                if self_alias.origin(db) == other_alias.origin(db)
+                    && self_alias.specialization(db).is_disjoint_from(
+                        db,
+                        other_alias.specialization(db),
+                        checker,
+                    )?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Return `true` if this class could coexist in an MRO with `other`.
@@ -1747,93 +1808,51 @@ impl<'db> ClassType<'db> {
         other: Self,
         constraints: &ConstraintSetBuilder<'db>,
     ) -> bool {
-        self.could_coexist_in_mro_with_impl(
+        self.try_could_coexist_in_mro_with(
             db,
-            env,
             other,
-            None,
-            |this, other| this.could_exist_in_mro_of(db, env, other, constraints),
-            |this, other| {
-                this.is_disjoint_from(db, env, other, constraints, TypeVarSet::None)
-                    .is_always_satisfied(db, env, TypeVarSet::None)
-            },
-            |this, other| {
-                this.when_disjoint_from(db, env, other, constraints, TypeVarSet::None)
-                    .is_always_satisfied(db, env, TypeVarSet::None)
-            },
+            &DisjointnessChecker::new(
+                env,
+                constraints.unlimited(),
+                TypeVarSet::None,
+                &HasRelationToVisitor::default(constraints),
+                &IsDisjointVisitor::default(constraints),
+                &SignatureRelationVisitor::default(),
+                &ApplyTypeMappingVisitor::new(env),
+            ),
         )
+        .expect("unbounded comparison")
     }
 
-    pub(super) fn could_coexist_in_mro_with_disjointness_checker<'c>(
+    /// Reuse the active cycle guard for nested specialization and metaclass checks.
+    pub(super) fn try_could_coexist_in_mro_with(
         self,
         db: &'db dyn Db,
-        env: &ProgramEnvironment<'db>,
         other: Self,
-        checker: &DisjointnessChecker<'_, 'c, 'db>,
-    ) -> bool {
-        // Reuse the active disjointness checker for nested specialization and
-        // metaclass checks so recursive class graphs keep the same cycle guard.
-        self.could_coexist_in_mro_with_impl(
-            db,
-            env,
-            other,
-            checker.report_context(),
-            |this, other| {
-                this.could_exist_in_mro_of_with_disjointness_checker(db, env, other, checker)
-            },
-            |this, other| {
-                checker
-                    .check_specialization_pair(db, this, other)
-                    .is_always_satisfied(db, env, checker.inferable)
-            },
-            |this, other| {
-                checker
-                    .check_type_pair(db, this, other)
-                    .is_always_satisfied(db, env, checker.inferable)
-            },
-        )
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn could_coexist_in_mro_with_impl(
-        self,
-        db: &'db dyn Db,
-        env: &ProgramEnvironment<'db>,
-        other: Self,
-        context: Option<&ErrorContextTree<'db>>,
-        could_exist_in_mro_of: impl Fn(Self, Self) -> bool,
-        specializations_are_disjoint: impl Fn(Specialization<'db>, Specialization<'db>) -> bool,
-        types_are_disjoint: impl Fn(Type<'db>, Type<'db>) -> bool,
-    ) -> bool {
+        checker: &DisjointnessChecker<'_, '_, 'db>,
+    ) -> Result<bool, ProjectionError> {
+        let env = checker.env;
+        let context = checker.report_context();
         if self == other {
-            return true;
+            return Ok(true);
         }
 
-        if self.is_final(db) {
-            let compatible = could_exist_in_mro_of(other, self);
-            if !compatible && let Some(context) = context {
-                context.push(ErrorContext::FinalClassDisjoint {
-                    final_type: Type::instance(db, env, self),
-                    other: Type::instance(db, env, other),
-                });
+        for (class, base) in [(self, other), (other, self)] {
+            if class.is_final(db) {
+                let compatible = base.could_exist_in_mro_of(db, class, checker)?;
+                if !compatible && let Some(context) = context {
+                    context.push(ErrorContext::FinalClassDisjoint {
+                        final_type: Type::instance(db, env, class),
+                        other: Type::instance(db, env, base),
+                    });
+                }
+                return Ok(compatible);
             }
-            return compatible;
-        }
-
-        if other.is_final(db) {
-            let compatible = could_exist_in_mro_of(self, other);
-            if !compatible && let Some(context) = context {
-                context.push(ErrorContext::FinalClassDisjoint {
-                    final_type: Type::instance(db, env, other),
-                    other: Type::instance(db, env, self),
-                });
-            }
-            return compatible;
         }
 
         // A class cannot implement two incompatible specializations of an invariant base.
-        if self.has_incompatible_generic_base(db, other, specializations_are_disjoint) {
-            return false;
+        if self.has_incompatible_generic_base(db, other, checker)? {
+            return Ok(false);
         }
 
         // Two disjoint bases can only coexist in an MRO if one is a subclass of the other.
@@ -1853,7 +1872,7 @@ impl<'db> ClassType<'db> {
                     right: Type::instance(db, env, other),
                 });
             }
-            return false;
+            return Ok(false);
         }
 
         // Check to see whether the metaclasses of `self` and `other` are disjoint.
@@ -1864,21 +1883,28 @@ impl<'db> ClassType<'db> {
         let type_class = KnownClass::Type.to_class_literal(db, env);
         let self_metaclass = self.inferred_metaclass(db).for_inheritance(db, env);
         if self_metaclass == type_class {
-            return true;
+            return Ok(true);
         }
         let other_metaclass = other.inferred_metaclass(db).for_inheritance(db, env);
         if other_metaclass == type_class {
-            return true;
+            return Ok(true);
         }
         let Some(self_metaclass_instance) = self_metaclass.to_instance_approximation(db, env)
         else {
-            return true;
+            return Ok(true);
         };
         let Some(other_metaclass_instance) = other_metaclass.to_instance_approximation(db, env)
         else {
-            return true;
+            return Ok(true);
         };
-        !types_are_disjoint(self_metaclass_instance, other_metaclass_instance)
+        let disjoint =
+            checker.check_type_pair(db, self_metaclass_instance, other_metaclass_instance);
+        Ok(!disjoint.try_is_always_satisfied(
+            db,
+            env,
+            checker.inferable,
+            checker.constraints.budget,
+        )?)
     }
 
     /// Return a type representing "the set of all instances of the metaclass of this class".
@@ -2220,18 +2246,11 @@ impl<'db> ClassType<'db> {
                 enum_lit.instance_member(db, env, name)
             }
             Self::NonGeneric(ClassLiteral::Static(class)) => {
-                if class.is_typed_dict(db) {
-                    return Place::Undefined.into();
-                }
                 class.instance_member(db, env, None, name)
             }
             Self::Generic(generic) => {
                 let class_literal = generic.origin(db);
                 let specialization = Some(generic.specialization(db));
-
-                if class_literal.is_typed_dict(db) {
-                    return Place::Undefined.into();
-                }
 
                 // MRO lookup already specializes each member in the class that defines it.
                 // Applying the receiver's specialization again would also substitute type
@@ -2356,7 +2375,7 @@ impl<'db> ClassType<'db> {
     /// instance-returning constructors and constructors that explicitly return another type.
     #[salsa::tracked(
         returns(clone),
-        cycle_initial=|db, _, _, _| CallableTypes::one(CallableType::bottom(db)),
+        cycle_initial=|db, _, _, _, _| CallableTypes::one(CallableType::bottom(db)),
         heap_size=ruff_memory_usage::heap_size
     )]
     pub(super) fn into_callable_with_receiver(
@@ -2658,7 +2677,7 @@ impl<'c, 'db> TypeRelationChecker<'_, 'c, 'db> {
             let found = source
                 .relation_bases(db, target.class_literal(db))
                 .any(|base| base == ClassBase::Class(target) || unknown_base_matches(base));
-            return ConstraintSet::from_bool(self.constraints, found);
+            return self.when(found);
         };
 
         let origin = target_alias.origin(db);
@@ -2765,10 +2784,8 @@ pub(crate) enum FieldKind<'db> {
         kw_only: Option<bool>,
         /// The name for this field in the `__init__` signature, if specified.
         alias: Option<Box<str>>,
-        /// The converter types for this field, if a `converter` was specified.
-        /// The first element is the input type (first positional parameter), the second is the
-        /// output type (return type of the converter callable).
-        converter: Option<(Type<'db>, Type<'db>)>,
+        /// The converter input type for this field, if a `converter` was specified.
+        converter_input_ty: Option<Type<'db>>,
     },
     /// Pydantic model field metadata
     Pydantic {
@@ -2916,7 +2933,7 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
                 }) {
                     continue;
                 }
-                inherited_class_body_declaration(db, scope, symbol)?
+                *inherited_class_body_declaration(db, scope, symbol)?
             } else if declared.qualifiers.contains(TypeQualifiers::FINAL)
                 || !declarations.contains_only_annotated_assignments(db)
             {
@@ -3142,7 +3159,16 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
     /// allowing the caller to handle this case specially.
     fn instance_member(self, name: &str) -> InstanceMemberResult<'db> {
         let db = self.db;
-        let mut union = UnionBuilder::new(db, &self.env);
+        // Repeated writes to an attribute often see the same wide union from one class.
+        // Collect the inputs in MRO order so their normalization can be reused.
+        let mut types = SmallVec::<[Type<'db>; 1]>::new();
+        let mut known_nonempty = false;
+        let combined_type = |types: &[Type<'db>]| {
+            if types.is_empty() {
+                return Type::Never;
+            }
+            UnionType::normalize_place_types(db, &self.env, types)
+        };
         let mut union_qualifiers = TypeQualifiers::empty();
         let mut definitely_bound_member: Option<PlaceAndQualifiers<'db>> = None;
         let mut provenance = Provenance::Unknown;
@@ -3217,7 +3243,7 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
                         // If the attribute is not definitely declared on this class, keep looking
                         // higher up in the MRO, and build a union of all inferred types (and
                         // possibly-declared types):
-                        union = union.add(ty);
+                        types.push(ty);
                         provenance = provenance.or(member_provenance);
 
                         // TODO: We could raise a diagnostic here if there are conflicting type
@@ -3230,7 +3256,7 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
                                 &self.env,
                                 &pending_augmented_bindings,
                             );
-                            union = union.add(inferred_ty);
+                            types.push(inferred_ty);
                             provenance = provenance.or(inferred_provenance);
                             union_qualifiers |= TypeQualifiers::IMPLICIT_INSTANCE_ATTRIBUTE;
                             pending_augmented_bindings.clear();
@@ -3259,11 +3285,14 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
                         }
 
                         if origin.is_declared() {
-                            if union.is_empty() {
+                            // Once a type contributes, later defaults cannot make the union
+                            // empty. Avoid interning a growing union at each default.
+                            if !known_nonempty && combined_type(&types) == Type::Never {
                                 return InstanceMemberResult::Done(class_member.inner);
                             }
+                            known_nonempty = true;
 
-                            union = union.add(class_member_ty);
+                            types.push(class_member_ty);
                             provenance = provenance.or(class_member_provenance);
                             union_qualifiers |= class_member.inner.qualifiers;
                         } else {
@@ -3272,7 +3301,7 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
                                 &self.env,
                                 &pending_augmented_bindings,
                             );
-                            union = union.add(inferred_ty);
+                            types.push(inferred_ty);
                             provenance = provenance.or(inferred_provenance);
                             union_qualifiers |= TypeQualifiers::IMPLICIT_INSTANCE_ATTRIBUTE;
                         }
@@ -3289,7 +3318,9 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
             }
         }
 
-        let result = if union.is_empty() {
+        // The builder drops Never but retains a bottom-materialized divergent type.
+        let ty = combined_type(&types);
+        let result = if ty == Type::Never {
             Place::Undefined.with_qualifiers(TypeQualifiers::empty())
         } else {
             let boundness = if definitely_bound_member.is_some() {
@@ -3299,7 +3330,7 @@ impl<'db, I: Iterator<Item = ClassBase<'db>>> MroLookup<'db, I> {
             };
 
             Place::Defined(DefinedPlace {
-                ty: union.build(),
+                ty,
                 origin: TypeOrigin::Inferred,
                 definedness: boundness,
                 public_type_policy: PublicTypePolicy::Raw,
@@ -3382,41 +3413,19 @@ impl<'db> QualifiedClassName<'db> {
     /// Returns the components of the qualified name of this class, excluding this class itself.
     ///
     /// For example, calling this method on a class `C` in the module `a.b` would return
-    /// `["a", "b"]`. Calling this method on a class `D` inside the namespace of a method
+    /// `["a.b"]`. Calling this method on a class `D` inside the namespace of a method
     /// `m` inside the namespace of a class `C` in the module `a.b` would return
-    /// `["a", "b", "C", "<locals of function 'm'>"]`.
+    /// `["a.b", "C", "<locals of function 'm'>"]`.
     pub(super) fn components_excluding_self(&self) -> Vec<String> {
-        let (file, file_scope_id, skip_count) = match self.class {
-            ClassLiteral::Static(class) => {
-                let body_scope = class.body_scope(self.db);
-                // Skip the class body scope itself.
-                (
-                    body_scope.program_file(self.db),
-                    body_scope.file_scope_id(self.db),
-                    1,
-                )
-            }
-            ClassLiteral::Dynamic(class) => {
-                // Dynamic classes don't have a body scope; start from the enclosing scope.
-                let scope = class.scope(self.db);
-                (scope.program_file(self.db), scope.file_scope_id(self.db), 0)
-            }
-            ClassLiteral::DynamicNamedTuple(namedtuple) => {
-                // Dynamic namedtuples don't have a body scope; start from the enclosing scope.
-                let scope = namedtuple.scope(self.db);
-                (scope.program_file(self.db), scope.file_scope_id(self.db), 0)
-            }
-            ClassLiteral::DynamicTypedDict(typeddict) => {
-                let scope = typeddict.scope(self.db);
-                (scope.program_file(self.db), scope.file_scope_id(self.db), 0)
-            }
-            ClassLiteral::DynamicEnum(enum_lit) => {
-                let scope = enum_lit.scope(self.db);
-                (scope.program_file(self.db), scope.file_scope_id(self.db), 0)
-            }
+        let enclosing_scope = match self.class {
+            ClassLiteral::Static(class) => class.definition(self.db).scope_id(self.db),
+            ClassLiteral::Dynamic(class) => class.scope(self.db),
+            ClassLiteral::DynamicNamedTuple(namedtuple) => namedtuple.scope(self.db),
+            ClassLiteral::DynamicTypedDict(typeddict) => typeddict.scope(self.db),
+            ClassLiteral::DynamicEnum(enum_lit) => enum_lit.scope(self.db),
         };
 
-        display::qualified_name_components_from_scope(self.db, file, file_scope_id, skip_count)
+        display::qualified_name_components_from_scope(self.db, enclosing_scope)
     }
 }
 

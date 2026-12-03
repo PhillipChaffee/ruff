@@ -114,7 +114,7 @@ fn is_project_model<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> boo
 /// We only claim to see every name of a model that the project defines, with only project models
 /// between it and `Model`. A model of an installed app can have relations from models that we do
 /// not see, and its fields are declared in stubs, where we do not read them.
-#[salsa::tracked(returns(ref), cycle_initial=|_, _, _| ModelNames::default(), heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(ref), cycle_initial=|_, _, _, _| ModelNames::default(), heap_size=ruff_memory_usage::heap_size)]
 fn model_names<'db>(db: &'db dyn Db, model: StaticClassLiteral<'db>) -> ModelNames<'db> {
     let env = ProgramEnvironment::from_scope(model.body_scope(db));
     let mut names = vec![ModelName {

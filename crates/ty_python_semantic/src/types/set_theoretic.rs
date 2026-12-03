@@ -1,5 +1,5 @@
 use crate::ProgramEnvironment;
-use itertools::Either;
+use itertools::{Either, Itertools};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
@@ -11,8 +11,8 @@ use crate::place::{
 use crate::types::class::KnownClass;
 use crate::types::enums::EnumComplement;
 use crate::types::{
-    ApplyTypeMappingVisitor, InstanceProjection, PromotionKind, PromotionMode, Type, TypeContext,
-    TypeMapping, TypePair, TypeQualifiers,
+    ApplyTypeMappingVisitor, InstanceProjection, LiteralValueType, PromotionKind, PromotionMode,
+    RecursiveTypeNormalizer, Type, TypeContext, TypeMapping, TypePair, TypeQualifiers,
 };
 use crate::types::{TypeVarBoundOrConstraints, visitor};
 use crate::{Db, FxOrderSet, Program};
@@ -136,6 +136,49 @@ impl<'db> UnionType<'db> {
         }
     }
 
+    /// Normalize the types of a place across bindings, declarations, or narrowing alternatives.
+    pub(crate) fn normalize_place_types(
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+        types: &[Type<'db>],
+    ) -> Type<'db> {
+        // Most reads see one binding. The builder still needs to expand aliases,
+        // normalize literals and unions, and turn `Top[Divergent]` into plain `object`.
+        if let [ty] = types
+            && !matches!(
+                ty,
+                Type::Union(_) | Type::TypeAlias(_) | Type::LiteralValue(_) | Type::Divergent(_)
+            )
+        {
+            ty.assert_not_recursive_var();
+            return *ty;
+        }
+
+        // Successive reads often merge the same few bindings. Even two inputs can
+        // require quadratic work if one is a wide union. Bound the key size so a
+        // series of conditional assignments doesn't retain a growing list at each use.
+        if types.len() <= WIDE_UNION
+            && types.iter().any(
+                |ty| matches!(ty, Type::Union(union) if union.elements(db).len() >= WIDE_UNION),
+            )
+        {
+            return OrderedUnionInput::new(
+                db,
+                env.program(db),
+                types,
+                true,
+                RecursivelyDefined::No,
+            )
+            .normalize(db);
+        }
+
+        let mut builder = UnionBuilder::new(db, env);
+        for &ty in types {
+            builder.add_in_place(ty);
+        }
+        builder.build()
+    }
+
     /// Create a union type `A | B` from two elements `A` and `B`.
     pub fn from_two_elements(
         db: &'db dyn Db,
@@ -145,7 +188,7 @@ impl<'db> UnionType<'db> {
     ) -> Type<'db> {
         #[salsa::tracked(
             returns(copy),
-            cycle_initial=|_, id, _| Type::divergent(id),
+            cycle_initial=|_, id, _, _| Type::divergent(id),
             cycle_fn=|db, cycle, previous: &Type<'db>, result: Type<'db>, types: TypePair<'db>| {
                 result.cycle_normalized(db, &ProgramEnvironment::from_program(types.program(db)), *previous, cycle)
             },
@@ -190,9 +233,15 @@ impl<'db> UnionType<'db> {
         I: IntoIterator<Item = T>,
         T: Into<Type<'db>>,
     {
-        let elements = elements.into_iter();
-        if elements.size_hint().0 >= WIDE_UNION {
-            let elements = elements.map(Into::into).collect::<Box<[_]>>();
+        let mut elements = elements.into_iter().map(Into::into).peekable();
+        let (min, max) = elements.size_hint();
+        // Iterating a homogeneous tuple can supply one element that is itself a wide union.
+        // Normalizing it still compares the members of that union against each other.
+        if min >= WIDE_UNION
+            || (max == Some(1)
+                && matches!(elements.peek(), Some(Type::Union(union)) if union.elements(db).len() >= WIDE_UNION))
+        {
+            let elements = elements.collect::<Box<[_]>>();
             return OrderedUnionInput::new(
                 db,
                 env.program(db),
@@ -204,7 +253,7 @@ impl<'db> UnionType<'db> {
         }
         let mut builder = UnionBuilder::new(db, env).unpack_aliases(false);
         for element in elements {
-            builder.add_in_place(element.into());
+            builder.add_in_place(element);
         }
         builder.build()
     }
@@ -246,7 +295,7 @@ impl<'db> UnionType<'db> {
 
     #[salsa::tracked(
         returns(copy),
-        cycle_initial=|_, id, _, _| Type::divergent(id),
+        cycle_initial=|_, id, _, _, _| Type::divergent(id),
         cycle_fn=|db, cycle, previous: &Type<'db>, result: Type<'db>, _, program| {
             result.cycle_normalized(db, &ProgramEnvironment::from_program(program), *previous, cycle)
         },
@@ -256,6 +305,18 @@ impl<'db> UnionType<'db> {
         let env = &ProgramEnvironment::from_program(program);
         // Expose both alias forms without expanding aliases inside containers during reduction.
         let mut builder = UnionBuilder::new(db, env).unpack_aliases(false);
+        self.for_each_expanded_element(db, |ty| builder.add_in_place(ty));
+        builder.build()
+    }
+
+    /// Visit the alternatives exposed by top-level aliases in the order they appear in the union.
+    /// Callers that only need a property of each alternative can skip comparing
+    /// the alternatives for redundancy and interning a new union.
+    pub(super) fn for_each_expanded_element(
+        self,
+        db: &'db dyn Db,
+        mut visit: impl FnMut(Type<'db>),
+    ) {
         let mut pending = vec![Type::Union(self)];
         let mut seen = FxHashSet::default();
         while let Some(element) = pending.pop() {
@@ -264,10 +325,9 @@ impl<'db> UnionType<'db> {
             }
             match element.resolve_type_alias(db) {
                 Type::Union(union) => pending.extend(union.elements(db).iter().rev().copied()),
-                resolved => builder.add_in_place(resolved),
+                resolved => visit(resolved),
             }
         }
-        builder.build()
     }
 
     pub(crate) fn from_elements_cycle_recovery<I, T>(
@@ -567,54 +627,8 @@ impl<'db> UnionType<'db> {
         env: &ProgramEnvironment<'db>,
         mut transform_fn: impl FnMut(&Type<'db>) -> Place<'db>,
     ) -> Place<'db> {
-        let mut builder = UnionBuilder::new(db, env);
-
-        let mut all_unbound = true;
-        let mut possibly_unbound = false;
-        let mut origin = TypeOrigin::Declared;
-        let mut provenance = Provenance::Unknown;
-        for ty in self.elements(db) {
-            let ty_member = transform_fn(ty);
-            match ty_member {
-                Place::Undefined => {
-                    possibly_unbound = true;
-                }
-                Place::Defined(DefinedPlace {
-                    ty: ty_member,
-                    origin: member_origin,
-                    definedness: member_boundness,
-                    provenance: member_provenance,
-                    ..
-                }) => {
-                    origin = origin.merge(member_origin);
-                    if member_boundness == Definedness::PossiblyUndefined {
-                        possibly_unbound = true;
-                    }
-                    provenance = provenance.or(member_provenance);
-
-                    all_unbound = false;
-                    builder.add_in_place(ty_member);
-                }
-            }
-        }
-
-        if all_unbound {
-            Place::Undefined
-        } else {
-            Place::Defined(DefinedPlace {
-                ty: builder
-                    .or_recursively_defined(self.recursively_defined(db))
-                    .build(),
-                origin,
-                definedness: if possibly_unbound {
-                    Definedness::PossiblyUndefined
-                } else {
-                    Definedness::AlwaysDefined
-                },
-                public_type_policy: PublicTypePolicy::Raw,
-                provenance,
-            })
-        }
+        self.map_with_boundness_and_qualifiers(db, env, |ty| transform_fn(ty).into())
+            .place
     }
 
     pub(crate) fn map_with_boundness_and_qualifiers(
@@ -680,27 +694,36 @@ impl<'db> UnionType<'db> {
         }
     }
 
-    pub(crate) fn recursive_type_normalized_impl(
+    pub(super) fn normalize_recursive(
         self,
         db: &'db dyn Db,
-        env: &ProgramEnvironment<'db>,
-        div: Type<'db>,
+        normalizer: &mut RecursiveTypeNormalizer<'_, 'db>,
         nested: bool,
     ) -> Option<Type<'db>> {
+        let env = normalizer.env;
+        let div = normalizer.div;
         let mut builder = UnionBuilder::new(db, env)
             .unpack_aliases(false)
             .cycle_recovery(true)
             .or_recursively_defined(self.recursively_defined(db));
+        let elements = self.elements(db);
+        // During cycle recovery the builder only deduplicates nominal instances.
+        // A structural substitution can leave duplicates, so check for those too.
+        let mut unchanged = elements.len() >= WIDE_UNION && {
+            let mut seen = FxHashSet::default();
+            elements
+                .iter()
+                .all(|ty| ty.is_nominal_instance() && seen.insert(*ty))
+        };
         let mut empty = true;
-        for ty in self.elements(db) {
-            if nested {
+        for (index, ty) in elements.iter().enumerate() {
+            let normalized = if nested {
                 // list[T | Divergent] => list[Divergent]
-                let ty = ty.recursive_type_normalized_impl(db, env, div, nested)?;
+                let ty = ty.normalize_recursive(db, normalizer, nested)?;
                 if ty.same_divergent_marker(div) {
                     return Some(ty);
                 }
-                builder.add_in_place(ty);
-                empty = false;
+                ty
             } else {
                 // `Divergent` in a union type does not mean true divergence, so we skip it if not nested.
                 // e.g. T | Divergent == T | (T | (T | (T | ...))) == T
@@ -708,12 +731,23 @@ impl<'db> UnionType<'db> {
                     builder = builder.or_recursively_defined(RecursivelyDefined::Yes);
                     continue;
                 }
-                builder.add_in_place(
-                    ty.recursive_type_normalized_impl(db, env, div, nested)
-                        .unwrap_or(div),
-                );
-                empty = false;
+                ty.normalize_recursive(db, normalizer, nested)
+                    .unwrap_or(div)
+            };
+            if unchanged {
+                if normalized == *ty {
+                    continue;
+                }
+                for previous in &elements[..index] {
+                    builder.add_in_place(*previous);
+                }
+                unchanged = false;
             }
+            builder.add_in_place(normalized);
+            empty = false;
+        }
+        if unchanged {
+            return Some(Type::Union(self));
         }
         if empty {
             builder.add_in_place(div);
@@ -743,7 +777,7 @@ impl<'db> UnionType<'db> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, get_size2::GetSize, salsa::SalsaValue)]
 pub(crate) enum KnownUnion {
     Float,   // `int | float`
     Complex, // `int | float | complex`
@@ -769,7 +803,27 @@ impl KnownUnion {
         }
     }
 
+    /// Returns the normalized union for this program's numeric classes.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "Salsa supplies None when the union participates in a cycle"
+    )]
     pub(crate) fn to_type<'db>(self, db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> Type<'db> {
+        // Promotion can request the same union for every element of a collection. As with other
+        // unions, normalize in the caller if a built-in class is still being resolved in a cycle.
+        #[salsa::tracked(returns(copy), cycle_result=|_, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+        fn numeric_union<'db>(
+            db: &'db dyn Db,
+            program: Program<'db>,
+            union: KnownUnion,
+        ) -> Option<Type<'db>> {
+            Some(union.build(db, &ProgramEnvironment::from_program(program)))
+        }
+
+        numeric_union(db, env.program(db), self).unwrap_or_else(|| self.build(db, env))
+    }
+
+    fn build<'db>(self, db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> Type<'db> {
         match self {
             KnownUnion::Float => UnionType::from_two_elements(
                 db,
@@ -1061,6 +1115,20 @@ impl<'db> IntersectionType<'db> {
         builder.build()
     }
 
+    /// Return the literal if this intersection consists of a dynamic type and a literal,
+    /// as in `Any & Literal["a"]`.
+    fn gradual_literal(self, db: &'db dyn Db) -> Option<LiteralValueType<'db>> {
+        match self.iter_positive(db).collect_tuple()? {
+            (Type::Dynamic(_), Type::LiteralValue(literal))
+            | (Type::LiteralValue(literal), Type::Dynamic(_))
+                if self.negative(db).is_empty() =>
+            {
+                Some(literal)
+            }
+            _ => None,
+        }
+    }
+
     /// Return the compact enum-complement view of this intersection, if it has one.
     pub(crate) fn enum_complement(
         self,
@@ -1165,7 +1233,7 @@ impl<'db> IntersectionType<'db> {
     ) -> Type<'db> {
         #[salsa::tracked(
             returns(copy),
-            cycle_initial=|_, id, _| Type::divergent(id),
+            cycle_initial=|_, id, _, _| Type::divergent(id),
             cycle_fn=|db, cycle, previous: &Type<'db>, result: Type<'db>, types: TypePair<'db>| {
                 result.cycle_normalized(db, &ProgramEnvironment::from_program(types.program(db)), *previous, cycle)
             },
@@ -1191,7 +1259,7 @@ impl<'db> IntersectionType<'db> {
     ) -> Type<'db> {
         #[salsa::tracked(
             returns(copy),
-            cycle_initial=|_, id, _| Type::divergent(id),
+            cycle_initial=|_, id, _, _| Type::divergent(id),
             cycle_fn=|db, cycle, previous: &Type<'db>, result: Type<'db>, types: TypePair<'db>| {
                 result.cycle_normalized(db, &ProgramEnvironment::from_program(types.program(db)), *previous, cycle)
             },
@@ -1376,50 +1444,8 @@ impl<'db> IntersectionType<'db> {
         env: &ProgramEnvironment<'db>,
         mut transform_fn: impl FnMut(&Type<'db>) -> Place<'db>,
     ) -> Place<'db> {
-        let mut builder = IntersectionBuilder::new(db, env);
-
-        let mut all_unbound = true;
-        let mut any_definitely_bound = false;
-        let mut origin = TypeOrigin::Declared;
-        let mut provenance = Provenance::Unknown;
-        for ty in self.positive_elements_or_object(db) {
-            let ty_member = transform_fn(&ty);
-            match ty_member {
-                Place::Undefined => {}
-                Place::Defined(DefinedPlace {
-                    ty: ty_member,
-                    origin: member_origin,
-                    definedness: member_boundness,
-                    provenance: member_provenance,
-                    ..
-                }) => {
-                    origin = origin.merge(member_origin);
-                    all_unbound = false;
-                    if member_boundness == Definedness::AlwaysDefined {
-                        any_definitely_bound = true;
-                    }
-                    provenance = provenance.or(member_provenance);
-
-                    builder.add_positive_in_place(ty_member);
-                }
-            }
-        }
-
-        if all_unbound {
-            Place::Undefined
-        } else {
-            Place::Defined(DefinedPlace {
-                ty: builder.build(),
-                origin,
-                definedness: if any_definitely_bound {
-                    Definedness::AlwaysDefined
-                } else {
-                    Definedness::PossiblyUndefined
-                },
-                public_type_policy: PublicTypePolicy::Raw,
-                provenance,
-            })
-        }
+        self.map_with_boundness_and_qualifiers(db, env, |ty| transform_fn(ty).into())
+            .place
     }
 
     pub(crate) fn map_with_boundness_and_qualifiers(

@@ -2,7 +2,8 @@
 
 use std::cell::{LazyCell, OnceCell};
 
-use ruff_db::diagnostic::Annotation;
+use ruff_db::diagnostic::{Annotation, Span};
+use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
 use ruff_python_stdlib::identifiers::is_mangled_private;
 use ty_python_core::{
@@ -18,7 +19,10 @@ use crate::{
         ClassBase, ClassLiteral, ClassType, InstanceFallbackShadowsNonDataDescriptor,
         IntersectionType, KnownInstanceType, MemberLookupPolicy, StaticClassLiteral, Type,
         TypeQualifiers,
-        attribute_write::{DescriptorSetterDomain, descriptor_setter_domain},
+        attribute_write::{
+            AttributeWriteFailure, DescriptorSetterDomain, attribute_write_requirement,
+            descriptor_setter_domain,
+        },
         class::CodeGeneratorKind,
         context::InferContext,
         dedicated::django,
@@ -60,6 +64,7 @@ enum MemberContract<'db, A> {
 }
 
 /// The declaration selected from one owner, before binding descriptor access or `Self`.
+#[derive(Clone, Debug, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 struct UnboundAttribute<'db> {
     literal: StaticClassLiteral<'db>,
     ty: Type<'db>,
@@ -430,6 +435,7 @@ enum AttributeViolation<'db> {
     },
     Write {
         target: Type<'db>,
+        reason: Option<AttributeWriteFailure<'db>>,
     },
     Unreadable(ReadAccess),
     ReadOnly,
@@ -554,10 +560,12 @@ fn attribute_violation<'db>(
     } else {
         target_receiver
     };
+    let receiver_writable =
+        source.write.is_some() && receiver.is_attribute_writable_with(db, env, name, write);
     if !source
         .write
         .is_some_and(|source_write| write.is_assignable_to(db, env, source_write))
-        || !receiver.is_attribute_writable_with(db, env, name, write)
+        || !receiver_writable
     {
         // Do not require a write that the superclass itself cannot perform, for example
         // when a descriptor or custom `__setattr__` rejects the declared value type.
@@ -567,7 +575,15 @@ fn attribute_violation<'db>(
         return Some(if source.write.is_none() {
             AttributeViolation::ReadOnly
         } else {
-            AttributeViolation::Write { target: write }
+            AttributeViolation::Write {
+                target: write,
+                reason: if receiver_writable {
+                    None
+                } else {
+                    attribute_write_requirement(db, env, receiver, name, None)
+                        .failure_reason(db, env, name)
+                },
+            }
         });
     }
     None
@@ -627,11 +643,47 @@ impl<'db> AttributeOverrideViolation<'db> {
                     ));
                 }
             }
-            AttributeViolation::Write { target } => {
+            AttributeViolation::Write { target, reason } => {
                 diagnostic.set_primary_annotation_message(format_args!(
                     "Override does not accept writes of type `{}`",
                     target.display(db, env),
                 ));
+                match reason {
+                    Some(AttributeWriteFailure::MissingSlot) => {
+                        diagnostic.info(format_args!(
+                            "Attribute `{name}` is not included in `__slots__`, and the class has no instance dictionary",
+                        ));
+                    }
+                    Some(AttributeWriteFailure::SetAttr {
+                        definition,
+                        missing_slot,
+                    }) => {
+                        if missing_slot {
+                            diagnostic.info(format_args!(
+                                "Attribute `{name}` is missing from `__slots__` and the class has no \
+                                 instance dictionary, so this override relies on `__setattr__` \
+                                 accepting writes",
+                            ));
+                        } else {
+                            diagnostic.info(format_args!(
+                                "Writes to attribute `{name}` are handled by `__setattr__`",
+                            ));
+                        }
+                        if let Some(definition) = definition {
+                            let module = parsed_module(db, definition.python_file(db)).load(db);
+                            diagnostic.annotate(
+                                Annotation::secondary(Span::from(
+                                    definition.focus_range(db, &module),
+                                ))
+                                .message(format_args!(
+                                    "This `__setattr__` does not accept writes of type `{}`",
+                                    target.display(db, env),
+                                )),
+                            );
+                        }
+                    }
+                    None => {}
+                }
             }
             AttributeViolation::Unreadable(access) => {
                 diagnostic.set_primary_annotation_message(access.unavailable_message());
@@ -930,7 +982,7 @@ fn already_inherited<'db>(
     clippy::needless_pass_by_value,
     reason = "Salsa requires owned query keys, and lint expectations cannot observe diagnostics from the generated function"
 )]
-#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _, _, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
 fn conflicting_parent_member<'db>(
     db: &'db dyn Db,
     program: Program<'db>,
@@ -982,6 +1034,36 @@ fn conflicting_parent_member<'db>(
         .then_some(owner)
 }
 
+/// Look up the declaration shared by subclasses that inherit the same name from `owner`.
+/// Descriptor access and `Self` still need to be bound to each subclass separately.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Salsa requires owned query keys, and lint expectations cannot observe diagnostics from the generated function"
+)]
+#[salsa::tracked(returns(clone), cycle_initial=|_, _, _, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+fn cached_inherited_attribute<'db>(
+    db: &'db dyn Db,
+    program: Program<'db>,
+    owner: ClassLiteral<'db>,
+    name: Name,
+) -> Option<UnboundAttribute<'db>> {
+    let env = ProgramEnvironment::from_program(program);
+    lookup_inherited_attribute(db, &env, ClassType::NonGeneric(owner), &name)
+}
+
+/// Inferred defaults do not impose an inherited attribute contract.
+fn lookup_inherited_attribute<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    owner: ClassType<'db>,
+    name: &Name,
+) -> Option<UnboundAttribute<'db>> {
+    match unbound_member_contract(db, env, owner, name, AttributeContractKind::Inherited)? {
+        MemberContract::Attribute(attribute) => Some(attribute),
+        MemberContract::Inferred(_) => None,
+    }
+}
+
 /// Check the selected attribute against every inherited declaration of that name.
 ///
 /// Explicit overrides are checked separately. All inherited generic specializations remain
@@ -1010,15 +1092,21 @@ pub(super) fn check_inherited_conflict<'db>(
     let kind = AttributeContractKind::Inherited;
     // Most inherited names occur on just one base. Only look up the selected declaration
     // once we know another base supplies a contract for the same name.
-    let declaration = LazyCell::new(|| unbound_member_contract(db, env, owner, name, kind));
+    let inherited_attribute = |owner| match owner {
+        ClassType::NonGeneric(literal) => {
+            cached_inherited_attribute(db, env.program(db), literal, name.clone())
+        }
+        // Each subclass can specialize the same base differently. Caching even misses
+        // would retain an entry per subclass for every shared name.
+        ClassType::Generic(_) => lookup_inherited_attribute(db, env, owner, name),
+    };
+    let declaration = LazyCell::new(|| inherited_attribute(owner));
     let source = OnceCell::new();
     for target_owner in contracts {
-        let Some(MemberContract::Attribute(target)) =
-            unbound_member_contract(db, env, target_owner, name, kind)
-        else {
+        let Some(target) = inherited_attribute(target_owner) else {
             continue;
         };
-        let Some(MemberContract::Attribute(declaration)) = &*declaration else {
+        let Some(declaration) = &*declaration else {
             return;
         };
         // `attribute_violation` accepts two methods regardless of their read and write types,
@@ -1079,7 +1167,7 @@ pub(super) fn check_inherited_conflict<'db>(
                 source.display(db, env),
                 target.display(db, env),
             )),
-            AttributeViolation::Write { target } => diagnostic.info(format_args!(
+            AttributeViolation::Write { target, .. } => diagnostic.info(format_args!(
                 "Inherited attribute does not accept writes of type `{}`",
                 target.display(db, env),
             )),

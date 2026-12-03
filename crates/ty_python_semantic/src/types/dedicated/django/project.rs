@@ -328,7 +328,7 @@ pub(super) fn relation_source_models<'db>(
 
 /// The models of the project's `models` modules, each model once. A module that several `models`
 /// modules import from contributes its models only once.
-#[salsa::tracked(returns(deref), cycle_initial=|_, _, _| Box::default(), heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(deref), cycle_initial=|_, _, _, _| Box::default(), heap_size=ruff_memory_usage::heap_size)]
 fn models_module_models<'db>(
     db: &'db dyn Db,
     program: Program<'db>,
@@ -359,7 +359,7 @@ pub(super) struct InstalledModel<'db> {
 /// the module that imports of `<app>.models` resolve to. This also finds the class from the stubs
 /// when the app's source defines the model in a submodule that `models/__init__.py` imports from,
 /// and the stubs define it in `models.pyi`.
-#[salsa::tracked(returns(deref), cycle_initial=|_, _, _| Box::default(), heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(deref), cycle_initial=|_, _, _, _| Box::default(), heap_size=ruff_memory_usage::heap_size)]
 fn installed_models<'db>(db: &'db dyn Db, program: Program<'db>) -> Box<[InstalledModel<'db>]> {
     let env = ProgramEnvironment::from_program(program);
     let resolver_environment = env.resolver_environment(db);
@@ -472,7 +472,7 @@ struct FileModelBinding<'db> {
 /// The models of [`file_models`], each with the position of its first binding.
 #[salsa::tracked(
     returns(deref),
-    cycle_initial=|_, _, _| Box::default(),
+    cycle_initial=|_, _, _, _| Box::default(),
     cycle_fn=file_model_bindings_cycle_fn,
     heap_size=ruff_memory_usage::heap_size
 )]

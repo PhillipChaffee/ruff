@@ -176,6 +176,8 @@ pub enum KnownClass {
     DrfBaseSerializer,
     DjangoApps,
     DjangoAggregate,
+    // factory_boy
+    FactoryMetaClass,
     // Pydantic
     PydanticBaseModel,
     PydanticBaseSettings,
@@ -316,6 +318,7 @@ impl KnownClass {
             | Self::DrfBaseSerializer
             | Self::DjangoApps
             | Self::DjangoAggregate
+            | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
             | Self::PydanticConfigDict
@@ -467,6 +470,7 @@ impl KnownClass {
             | Self::DrfBaseSerializer
             | Self::DjangoApps
             | Self::DjangoAggregate
+            | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
             | Self::PydanticConfigDict
@@ -482,6 +486,13 @@ impl KnownClass {
 
             Self::Tuple => None,
         }
+    }
+
+    pub(in crate::types) const fn is_builtin_enum_base(self) -> bool {
+        matches!(
+            self,
+            Self::Enum | Self::IntEnum | Self::StrEnum | Self::Flag | Self::IntFlag
+        )
     }
 
     /// Return `true` if this class is a subclass of `enum.Enum` *and* has enum members, i.e.
@@ -608,6 +619,7 @@ impl KnownClass {
             | KnownClass::DrfBaseSerializer
             | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
+            | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
             | KnownClass::PydanticConfigDict
@@ -741,6 +753,7 @@ impl KnownClass {
             | KnownClass::DrfBaseSerializer
             | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
+            | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
             | KnownClass::PydanticRootModel
@@ -873,6 +886,7 @@ impl KnownClass {
             | KnownClass::DrfBaseSerializer
             | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
+            | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
             | KnownClass::PydanticConfigDict
@@ -1018,6 +1032,7 @@ impl KnownClass {
             | Self::DrfBaseSerializer
             | Self::DjangoApps
             | Self::DjangoAggregate
+            | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
             | Self::PydanticConfigDict
@@ -1152,6 +1167,7 @@ impl KnownClass {
             | KnownClass::DrfBaseSerializer
             | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
+            | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
             | KnownClass::PydanticConfigDict
@@ -1298,6 +1314,7 @@ impl KnownClass {
             Self::DrfBaseSerializer => "BaseSerializer",
             Self::DjangoApps => "Apps",
             Self::DjangoAggregate => "Aggregate",
+            Self::FactoryMetaClass => "FactoryMetaClass",
             Self::PydanticBaseModel => "BaseModel",
             Self::PydanticBaseSettings => "BaseSettings",
             Self::PydanticConfigDict => "ConfigDict",
@@ -1334,7 +1351,7 @@ impl KnownClass {
 
         #[salsa::tracked(
             returns(copy),
-            cycle_initial=|_, id, _| Type::divergent(id),
+            cycle_initial=|_, id, _, _| Type::divergent(id),
             cycle_fn=|db, cycle, previous: &Type<'db>, result: Type<'db>, argument: KnownClassArgument<'db>| {
                 let env = ProgramEnvironment::from_program(argument.program(db));
                 result.cycle_normalized(db, &env, *previous, cycle)
@@ -1468,7 +1485,7 @@ impl KnownClass {
         db: &'db dyn Db,
         env: &ProgramEnvironment<'db>,
     ) -> Result<Option<StaticClassLiteral<'db>>, KnownClassLookupError<'db>> {
-        #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| Ok(None), heap_size=ruff_memory_usage::heap_size)]
+        #[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _| Ok(None), heap_size=ruff_memory_usage::heap_size)]
         fn known_class_to_class_literal<'db>(
             db: &'db dyn Db,
             argument: KnownClassArgument<'db>,
@@ -1748,6 +1765,7 @@ impl KnownClass {
             Self::DrfBaseSerializer => KnownModule::RestFrameworkSerializers,
             Self::DjangoApps => KnownModule::DjangoAppsRegistry,
             Self::DjangoAggregate => KnownModule::DjangoDbModelsAggregates,
+            Self::FactoryMetaClass => KnownModule::FactoryBase,
             Self::PydanticBaseModel => KnownModule::PydanticMain,
             Self::PydanticBaseSettings | Self::PydanticSettingsConfigDict => {
                 KnownModule::PydanticSettingsMain
@@ -1885,6 +1903,7 @@ impl KnownClass {
             | Self::DrfBaseSerializer
             | Self::DjangoApps
             | Self::DjangoAggregate
+            | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
             | Self::PydanticConfigDict
@@ -2002,6 +2021,7 @@ impl KnownClass {
             "BaseSerializer" => &[Self::DrfBaseSerializer],
             "Apps" => &[Self::DjangoApps],
             "Aggregate" => &[Self::DjangoAggregate],
+            "FactoryMetaClass" => &[Self::FactoryMetaClass],
             "KW_ONLY" => &[Self::KwOnly],
             "NamedTupleFallback" => &[Self::NamedTupleFallback],
             "NamedTupleLike" => &[Self::NamedTupleLike],
@@ -2141,6 +2161,7 @@ impl KnownClass {
             | Self::DrfBaseSerializer
             | Self::DjangoApps
             | Self::DjangoAggregate
+            | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
             | Self::PydanticConfigDict

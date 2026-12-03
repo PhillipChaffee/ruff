@@ -12,7 +12,9 @@ use crate::types::attribute_write::{
     property_setter_value_type,
 };
 use crate::types::overrides::{VariableKind, effective_superclass_variable_kind};
-use crate::types::relation::{DisjointnessChecker, TypeRelationChecker, TypeVarEvaluation};
+use crate::types::relation::{
+    DisjointnessChecker, TypeRelationChecker, TypeVarEvaluation, try_constraint,
+};
 use crate::types::visitor::any_over_type_expanding_aliases;
 use crate::types::{TypeContext, UpcastPolicy};
 use crate::{
@@ -251,6 +253,21 @@ impl<'db> ProtocolClass<'db> {
                 }
 
                 visit(name, candidate, specialization);
+            }
+
+            // A synthesized class variable has no declaration in the protocol's class body.
+            if let Some(ty) = super::dedicated::attrs::protocol_metadata_type(db, parent) {
+                visit(
+                    &Name::new_static("__attrs_attrs__"),
+                    ProtocolMemberCandidate {
+                        ty,
+                        qualifiers: TypeQualifiers::CLASS_VAR,
+                        definition: None,
+                        self_binding_context: None,
+                        bound_on_class: BoundOnClass::No,
+                    },
+                    None,
+                );
             }
         }
     }
@@ -2739,7 +2756,7 @@ impl<'c, 'db> TypeRelationChecker<'_, 'c, 'db> {
         let result = checker.check_callable_signature_pair(db, &source, &target);
         // This is a sufficient proof. A failed nominal comparison does not rule out a
         // structural match, even between specializations of the same protocol.
-        (!result.is_never_satisfied(db, self.env, self.inferable)).then_some(result)
+        (!try_constraint!(self.try_is_never_satisfied(db, result))).then_some(result)
     }
 
     fn check_protocol_member_read(
@@ -2969,8 +2986,7 @@ impl<'c, 'db> TypeRelationChecker<'_, 'c, 'db> {
             // implementation. Class access only establishes that the member is present. Callable
             // types and several callable literal forms do not expose a useful `__call__` member
             // through their meta-type.
-            return ConstraintSet::from_bool(
-                self.constraints,
+            return self.when(
                 member.name == "__call__"
                     || protocol_member_read_type(
                         db,
@@ -3178,7 +3194,7 @@ impl<'c, 'db> TypeRelationChecker<'_, 'c, 'db> {
         {
             // The instance-side check is authoritative for an ordinary method's signature. Class
             // access only establishes that the source member is also present on the class.
-            return ConstraintSet::from_bool(self.constraints, source.read().is_some());
+            return self.when(source.read().is_some());
         }
         let target = target_member.access(access);
 
@@ -3364,7 +3380,7 @@ impl<'c, 'db> DisjointnessChecker<'_, 'c, 'db> {
         if missing && let Some(context) = self.report_context() {
             context.push(ErrorContext::ProtocolMemberNotWritable);
         }
-        ConstraintSet::from_bool(self.constraints, missing)
+        self.when(missing)
     }
 
     /// Checks whether `ty` is disjoint from the readable type required by `member`.
@@ -3611,7 +3627,7 @@ fn non_object_protocol_member_count<'db>(
 /// fixed-point computation starting from bivariance.
 #[salsa::tracked(
     returns(copy),
-    cycle_initial=|_, _, _| true,
+    cycle_initial=|_, _, _, _| true,
     heap_size=ruff_memory_usage::heap_size,
 )]
 fn supports_protocol_variance_inference<'db>(
@@ -3663,7 +3679,7 @@ fn supports_protocol_variance_inference<'db>(
 /// Inner Salsa query for [`ProtocolClass::interface`].
 #[salsa::tracked(
     returns(copy),
-    cycle_initial=protocol_interface_cycle_initial,
+    cycle_initial=|db, id, _, input| protocol_interface_cycle_initial(db, id, input),
     cycle_fn=proto_interface_cycle_recover,
     heap_size=ruff_memory_usage::heap_size,
 )]
@@ -3789,7 +3805,7 @@ fn protocol_bind_self<'db>(
 /// Cache receiver and `Self` binding only for protocol-member compatibility checks.
 #[salsa::tracked(
     returns(copy),
-    cycle_initial=|db, _, _, _, _, _| CallableType::bottom(db),
+    cycle_initial=|db, _, _, _, _, _, _| CallableType::bottom(db),
     heap_size=ruff_memory_usage::heap_size
 )]
 fn protocol_apply_self_with_receiver<'db>(
@@ -3827,6 +3843,7 @@ pub(super) fn has_all_protocol_members_defined<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     ty: Type<'db>,
+    receiver: Type<'db>,
     protocol: ProtocolInstanceType<'db>,
 ) -> bool {
     let target_interface = protocol.interface(db);
@@ -3870,6 +3887,28 @@ pub(super) fn has_all_protocol_members_defined<'db>(
                 })
         }
         _ => target_interface.members(db).all(|member| {
+            // For an ordinary instance method, `protocol_member_read_type` binds the class
+            // descriptor with an undefined instance fallback. Descriptor binding preserves
+            // definedness, so we can check the raw class member here. Neither an instance
+            // attribute nor `__getattr__` can supply a missing method. Keep the general lookup
+            // for callbacks and when a type variable's bound differs from its receiver.
+            if matches!(ty, Type::NominalInstance(_) | Type::LiteralValue(_))
+                && ty == receiver
+                && member.is_instance_method()
+                && member.name() != "__call__"
+            {
+                let key = MemberLookupKey::new(
+                    db,
+                    env.program(db),
+                    ty,
+                    member.name(),
+                    MemberLookupPolicy::NO_INSTANCE_FALLBACK,
+                );
+                return Type::instance_lookup_class_member_with_policy(db, env, key, ty)
+                    .place
+                    .is_definitely_bound();
+            }
+
             ty.member_lookup_with_policy(
                 db,
                 env,

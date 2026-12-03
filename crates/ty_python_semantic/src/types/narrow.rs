@@ -131,7 +131,7 @@ pub(crate) fn infer_narrowing_constraints<'db>(
 
 #[salsa::tracked(
     returns(as_ref),
-    cycle_initial=|_, _, _| None,
+    cycle_initial=|_, _, _, _| None,
     heap_size=ruff_memory_usage::heap_size,
 )]
 fn all_narrowing_constraints_for_pattern<'db>(
@@ -148,7 +148,7 @@ fn all_narrowing_constraints_for_pattern<'db>(
 
 #[salsa::tracked(
     returns(ref),
-    cycle_initial=|_, _, _| ExpressionNarrowingConstraints::Inferred { positive: None, negative: None },
+    cycle_initial=|_, _, _, _| ExpressionNarrowingConstraints::Inferred { positive: None, negative: None },
     heap_size=ruff_memory_usage::heap_size,
 )]
 fn all_narrowing_constraints_for_expression<'db>(
@@ -177,7 +177,7 @@ fn all_narrowing_constraints_for_expression<'db>(
 
 #[salsa::tracked(
     returns(as_ref),
-    cycle_initial=|_, _, _| None,
+    cycle_initial=|_, _, _, _| None,
     heap_size=ruff_memory_usage::heap_size,
 )]
 fn all_negative_narrowing_constraints_for_pattern<'db>(
@@ -194,7 +194,7 @@ fn all_negative_narrowing_constraints_for_pattern<'db>(
 
 #[salsa::tracked(
     returns(as_ref),
-    cycle_initial=|_, _, _, _| None,
+    cycle_initial=|_, _, _, _, _| None,
     heap_size=ruff_memory_usage::heap_size,
 )]
 fn all_narrowing_constraints_for_subject_element_pattern<'db>(
@@ -476,7 +476,7 @@ struct PatternSuccessAnalyzer<'db, 'pattern> {
 /// ```
 #[salsa::tracked(
     returns(ref),
-    cycle_initial=|_, id, _| PatternSuccessTypes::cycle_initial(Type::divergent(id)),
+    cycle_initial=|_, id, _, _| PatternSuccessTypes::cycle_initial(Type::divergent(id)),
     cycle_fn=|db: &'db dyn Db, cycle, previous: &PatternSuccessTypes<'db>, result: PatternSuccessTypes<'db>, pattern: PatternPredicate<'db>| {
         let env = ProgramEnvironment::from_scope(pattern.subject(db).scope(db));
         result.cycle_normalized(db, &env, previous, cycle)
@@ -799,22 +799,27 @@ impl<'db> Conjunctions<'db> {
         self
     }
 
-    fn evaluate_constraint_type(self, db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> Type<'db> {
+    fn evaluate_constraint_type(
+        &self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+    ) -> Type<'db> {
         if self.conjuncts.len() == 1 {
             return self.conjuncts[0].ty();
         }
 
         // Collapse shared union arms before distributing the next constraint over them.
-        self.conjuncts
-            .into_iter()
-            .fold(Type::object(), |accumulated, conjunct| match conjunct {
+        self.conjuncts.iter().copied().fold(
+            Type::object(),
+            |accumulated, conjunct| match conjunct {
                 NarrowingOperation::Intersection(ty) => {
                     IntersectionType::from_two_elements(db, env, accumulated, ty)
                 }
                 NarrowingOperation::GenericFiltering(ty) => {
                     filter_generic_narrowing_constraint(db, env, accumulated, ty)
                 }
-            })
+            },
+        )
     }
 }
 
@@ -914,7 +919,9 @@ fn specialize_narrowing_target_from_intersection<'db>(
         return None;
     }
 
+    let inferable = generic_context.inferable_typevars(db);
     let constraints = ConstraintSetBuilder::new();
+    let build = constraints.unlimited();
     let mut base_constraints = compatible_bases
         .into_iter()
         .map(|(target_base, subject_class)| {
@@ -922,17 +929,16 @@ fn specialize_narrowing_target_from_intersection<'db>(
                 db,
                 env,
                 Type::instance(db, env, subject_class),
-                &constraints,
+                build,
+                inferable,
             )
         });
     let mut combined_constraints = base_constraints.next()?;
     for base_constraint in base_constraints {
-        combined_constraints.intersect(db, &constraints, base_constraint);
+        combined_constraints.intersect(db, build, base_constraint);
     }
 
-    let solutions = combined_constraints
-        .solutions(db, env, generic_context.inferable_typevars(db))
-        .ok()?;
+    let solutions = combined_constraints.solutions(db, env, inferable).ok()?;
     let specialized_class =
         specialize_generic_class_from_solutions(db, env, target_class, solutions)?;
     Some(Type::instance(db, env, specialized_class))
@@ -1132,6 +1138,45 @@ struct CombinedNarrowingConstraint<'db> {
     replacement_disjuncts: SmallVec<[Conjunctions<'db>; 1]>,
 }
 
+/// Successive reads under the same guard often evaluate the same conjunctions,
+/// including the type before narrowing. Memoize their complete ordered inputs
+/// to avoid interning every intermediate intersection and union comparison.
+#[salsa::interned(heap_size=ruff_memory_usage::heap_size)]
+struct NarrowingInput<'db> {
+    #[returns(copy)]
+    program: crate::Program<'db>,
+    #[returns(deref)]
+    constraint: Box<CombinedNarrowingConstraint<'db>>,
+}
+
+impl<'db> NarrowingInput<'db> {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "Salsa supplies None during cycle recovery"
+    )]
+    fn evaluate(self, db: &'db dyn Db) -> Type<'db> {
+        fn evaluate<'db>(db: &'db dyn Db, input: NarrowingInput<'db>) -> Type<'db> {
+            let env = ProgramEnvironment::from_program(input.program(db));
+            let combined = input.constraint(db);
+            let types: SmallVec<[_; 2]> = combined
+                .replacement_disjuncts
+                .iter()
+                .chain(&combined.intersection_disjuncts)
+                .map(|conjunctions| conjunctions.evaluate_constraint_type(db, &env))
+                .collect();
+            UnionType::normalize_place_types(db, &env, &types)
+        }
+
+        // Let the underlying relations recover cycles in the original caller.
+        #[salsa::tracked(returns(copy), cycle_result=|_, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+        fn cached<'db>(db: &'db dyn Db, input: NarrowingInput<'db>) -> Option<Type<'db>> {
+            Some(evaluate(db, input))
+        }
+
+        cached(db, self).unwrap_or_else(|| evaluate(db, self))
+    }
+}
+
 impl<'db> NarrowingConstraint<'db> {
     /// Create an "intersection" constraint: the previous type will be
     /// intersected with this constraint
@@ -1325,15 +1370,22 @@ impl<'db> NarrowingConstraint<'db> {
             }
             NarrowingConstraintKind::Empty => Type::Never,
             NarrowingConstraintKind::Combined(combined) => {
-                let mut union = UnionBuilder::new(db, env);
-                for conjunctions in combined
-                    .replacement_disjuncts
-                    .into_iter()
-                    .chain(combined.intersection_disjuncts)
+                // A single guard already forms a conjunction with the original type.
+                // Avoid retaining that pair when neither operand is a union to distribute.
+                if let ([pair], []) | ([], [pair]) = (
+                    combined.intersection_disjuncts.as_slice(),
+                    combined.replacement_disjuncts.as_slice(),
+                ) && let [
+                    NarrowingOperation::Intersection(left),
+                    NarrowingOperation::Intersection(right),
+                ] = pair.conjuncts.as_slice()
+                    && !left.is_union()
+                    && !right.is_union()
                 {
-                    union.add_in_place(conjunctions.evaluate_constraint_type(db, env));
+                    let ty = pair.evaluate_constraint_type(db, env);
+                    return UnionType::normalize_place_types(db, env, &[ty]);
                 }
-                union.build()
+                NarrowingInput::new(db, env.program(db), combined).evaluate(db)
             }
         }
     }
@@ -1849,7 +1901,7 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
         let db = self.db;
         let scope = expression.scope(db);
         let index = semantic_index(db, expression.program_file(db));
-        let use_def = index.use_def_map(scope.file_scope_id(db));
+        let use_def = index.use_def_map(db, scope.file_scope_id(db));
 
         let mut visited_headers = FxHashSet::default();
         if alias
@@ -3555,7 +3607,7 @@ impl<'db> NarrowingConstraintsBuilder<'db, '_> {
             }
             PredicateNode::IsNonTerminalCall(call) => call.callable(db).scope(db),
             PredicateNode::IsNonEmptyIterable(expression) => expression.scope(db),
-            PredicateNode::StarImportPlaceholder(definition) => definition.scope(db),
+            PredicateNode::StarImportPlaceholder(predicate) => predicate.import.scope(db),
         }
     }
 

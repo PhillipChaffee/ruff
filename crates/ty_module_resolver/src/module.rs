@@ -277,6 +277,8 @@ pub enum KnownModule {
     #[strum(serialize = "struct", serialize = "_struct")]
     Struct,
     // Third-party modules
+    Attr,
+    Attrs,
     #[strum(serialize = "django.apps.registry")]
     DjangoAppsRegistry,
     #[strum(serialize = "django.conf")]
@@ -309,6 +311,8 @@ pub enum KnownModule {
     DjangoStubsExtAnnotations,
     #[strum(serialize = "rest_framework.serializers")]
     RestFrameworkSerializers,
+    #[strum(serialize = "factory.base")]
+    FactoryBase,
     #[strum(serialize = "pydantic.config")]
     PydanticConfig,
     #[strum(serialize = "pydantic.fields")]
@@ -368,6 +372,8 @@ impl KnownModule {
             Self::Templatelib => "string.templatelib",
             Self::Numbers => "numbers",
             Self::Struct => "struct",
+            Self::Attr => "attr",
+            Self::Attrs => "attrs",
             Self::DjangoAppsRegistry => "django.apps.registry",
             Self::DjangoConf => "django.conf",
             Self::DjangoConfGlobalSettings => "django.conf.global_settings",
@@ -386,6 +392,7 @@ impl KnownModule {
             Self::DjangoUtilsChoices => "django.utils.choices",
             Self::DjangoStubsExtAnnotations => "django_stubs_ext.annotations",
             Self::RestFrameworkSerializers => "rest_framework.serializers",
+            Self::FactoryBase => "factory.base",
             Self::PydanticConfig => "pydantic.config",
             Self::PydanticFields => "pydantic.fields",
             Self::PydanticFunctionalValidators => "pydantic.functional_validators",
@@ -420,7 +427,9 @@ impl KnownModule {
     /// Return `true` if this module is provided by a supported third-party package.
     pub const fn is_third_party(self) -> bool {
         match self {
-            Self::DjangoAppsRegistry
+            Self::Attr
+            | Self::Attrs
+            | Self::DjangoAppsRegistry
             | Self::DjangoConf
             | Self::DjangoConfGlobalSettings
             | Self::DjangoContribAuthModels
@@ -436,6 +445,7 @@ impl KnownModule {
             | Self::DjangoUtilsChoices
             | Self::DjangoStubsExtAnnotations
             | Self::RestFrameworkSerializers
+            | Self::FactoryBase
             | Self::PydanticConfig
             | Self::PydanticFields
             | Self::PydanticFunctionalValidators

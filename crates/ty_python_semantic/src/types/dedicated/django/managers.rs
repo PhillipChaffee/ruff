@@ -253,7 +253,7 @@ pub(super) fn inherited_manager<'db>(
 ///
 /// Returns `None` when no model in the MRO declares a manager (with the chosen name, if there is
 /// one). Without a declared manager, the default manager is the `objects` manager that Django adds.
-#[salsa::tracked(returns(copy), cycle_initial=|_, _, _| None, heap_size=ruff_memory_usage::heap_size)]
+#[salsa::tracked(returns(copy), cycle_initial=|_, _, _, _| None, heap_size=ruff_memory_usage::heap_size)]
 pub(super) fn default_manager<'db>(
     db: &'db dyn Db,
     model: StaticClassLiteral<'db>,
