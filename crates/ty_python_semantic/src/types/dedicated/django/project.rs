@@ -1,4 +1,5 @@
-//! Information that spans the project: its models and its settings.
+//! Information that spans the project: its models, its settings, and the django-stubs aliases that
+//! depend on them.
 
 use ruff_db::files::File;
 use ruff_db::parsed::parsed_module;
@@ -7,18 +8,22 @@ use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt};
 use ruff_python_ast::{self as ast};
 use rustc_hash::FxHashSet;
 use ty_module_resolver::{
-    ImportingFile, KnownModule, Module, ModuleName, ResolverEnvironment, SearchPath, list_modules,
-    resolve_module_confident, resolve_module_for_import_from,
+    ImportingFile, KnownModule, Module, ModuleName, ResolverEnvironment, SearchPath,
+    file_to_module, list_modules, resolve_module_confident, resolve_module_for_import_from,
 };
 use ty_python_core::{Program, ProgramFile, global_scope, use_def_map};
 
-use crate::place::{global_symbol, known_module_symbol};
+use crate::place::{
+    ConsideredDefinitions, DefinedPlace, Definedness, Place, global_symbol, known_module_symbol,
+    symbol,
+};
 use crate::types::{
     KnownClass, Parameter, Parameters, Signature, StaticClassLiteral, Type, binding_type,
 };
 use crate::{Db, FxIndexSet, ProgramEnvironment};
 
 use super::is_model;
+use super::relations::registered_model;
 
 /// Return the type of the setting `name` on `django.conf.settings`, an instance of `LazySettings`.
 ///
@@ -94,10 +99,12 @@ struct ProjectSettings<'db> {
 /// Find the settings module of the project of `program`.
 ///
 /// NOTE FOR REVIEWERS: this reads the project's own settings module, which no other part of ty's
-/// Django support does. It runs no code. Django reads the module named by the
-/// `DJANGO_SETTINGS_MODULE` environment variable. We do not read the environment of the process
-/// that runs ty, because it is usually not the environment that runs Django. Instead, we use the
-/// default that a project's `manage.py` sets, as `django-admin startproject` generates it:
+/// Django support does. It runs no code. The settings give the types of `django.conf.settings`
+/// (see [`setting`]) and the user model (see [`user_model_setting`]). Django reads the module
+/// named by the `DJANGO_SETTINGS_MODULE` environment variable. We do not read the environment of
+/// the process that runs ty, because it is usually not the environment that runs Django. Instead,
+/// we use the default that a project's `manage.py` sets, as `django-admin startproject` generates
+/// it:
 /// ```py
 /// os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mysite.settings")
 /// ```
@@ -413,4 +420,97 @@ pub(super) fn models_modules<'db>(
     }
     files.sort_unstable();
     files.into_boxed_slice()
+}
+
+/// Return the instance type of the user model that the `AUTH_USER_MODEL` setting of the project
+/// names (see [`user_model_setting`]), if we can determine it.
+pub(super) fn user_model<'db>(db: &'db dyn Db, env: &ProgramEnvironment<'db>) -> Option<Type<'db>> {
+    match user_model_setting(db, env.program(db))? {
+        "auth.User" => known_module_symbol(db, env, KnownModule::DjangoContribAuthModels, "User")
+            .place
+            .ignore_possibly_undefined()?
+            .to_instance_approximation(db, env),
+        reference => registered_model(db, env, reference),
+    }
+}
+
+/// Return the value of the `AUTH_USER_MODEL` setting of the project of `program`, which names the
+/// user model as `"<app label>.<model>"`, if we can determine it without running any code.
+///
+/// The value must be a string literal that the settings module always assigns:
+/// ```py
+/// AUTH_USER_MODEL = "accounts.Member"
+/// ```
+///
+/// Without such an assignment, the value is Django's default, `"auth.User"`. We only use the
+/// settings module if we can see every setting that it defines (see [`project_settings`]), because
+/// it could otherwise set `AUTH_USER_MODEL` in a way that we do not see.
+///
+/// We read the value that the setting has at the end of the settings module. If it is assigned only
+/// under a condition, or assigned different strings in different branches, we do not know the
+/// user model:
+/// ```py
+/// if DEBUG:
+///     AUTH_USER_MODEL = "accounts.Member"
+/// ```
+///
+/// A binding through a star import, as in `from .base import *`, is only always defined if the
+/// imported module always defines the setting, so the same holds for a settings package.
+fn user_model_setting<'db>(db: &'db dyn Db, program: Program<'db>) -> Option<&'db str> {
+    let project_settings = project_settings(db, program)?;
+    if !project_settings.is_complete {
+        return None;
+    }
+    let scope = global_scope(db, project_settings.file);
+    match symbol(
+        db,
+        scope,
+        "AUTH_USER_MODEL",
+        ConsideredDefinitions::EndOfScope,
+    )
+    .place
+    {
+        Place::Undefined => Some("auth.User"),
+        Place::Defined(DefinedPlace {
+            ty,
+            definedness: Definedness::AlwaysDefined,
+            ..
+        }) => Some(ty.as_string_literal()?.value(db)),
+        Place::Defined(_) => None,
+    }
+}
+
+/// Return the type that one of django-stubs' type aliases denotes, if we replace it.
+///
+/// `_User` in `django.contrib.auth.models` is the stubs' placeholder for the model named by the
+/// `AUTH_USER_MODEL` setting. It is declared as `AbstractBaseUser` and used wherever Django
+/// returns the user model, such as `get_user_model()` and `HttpRequest.user`. The stubs expect a
+/// type checker to refine it. We use the model that the project's settings name (see
+/// [`user_model_setting`]). When we cannot determine that model, we use `AbstractUser`: it is the
+/// base class of Django's default `User` model and of most custom user models, and it has the
+/// attributes that `AbstractBaseUser` lacks, such as `username` and `is_superuser`.
+pub(in crate::types) fn type_alias_override<'db>(
+    db: &'db dyn Db,
+    file: ProgramFile<'db>,
+    name: &str,
+) -> Option<Type<'db>> {
+    // Check the name first to avoid a module-resolution query for every type alias.
+    let module = match name {
+        "_User" => KnownModule::DjangoContribAuthModels,
+        _ => return None,
+    };
+    if !file_to_module(db, file.resolver_file(db))
+        .is_some_and(|file_module| file_module.is_known(db, module))
+    {
+        return None;
+    }
+
+    let env = ProgramEnvironment::from_file(file);
+    let instance_of = |module, class| {
+        known_module_symbol(db, &env, module, class)
+            .place
+            .ignore_possibly_undefined()?
+            .to_instance_approximation(db, &env)
+    };
+    user_model(db, &env).or_else(|| instance_of(module, "AbstractUser"))
 }

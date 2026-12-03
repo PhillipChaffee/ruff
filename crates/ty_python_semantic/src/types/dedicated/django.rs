@@ -36,6 +36,7 @@ use model::{
     parent_link_member, primary_key_member,
 };
 use project::setting;
+pub(in crate::types) use project::type_alias_override;
 use queryset::{
     annotate_return_type, prefetch_related_return_type, report_values_list_arguments,
     values_return_type,
