@@ -36,10 +36,10 @@ struct ReverseAccessor<'db> {
     ty: Type<'db>,
 }
 
-/// A relation to a model from a field of another model, or from a model that inherits from it.
+/// A relation to a model from a field of another model.
 #[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 pub(super) struct IncomingRelation<'db> {
-    /// The model that declares or inherits the relation field, or the child model.
+    /// The model that declares or inherits the relation field.
     pub(super) source: StaticClassLiteral<'db>,
     /// The attribute that the relation adds to the model, if we synthesize one.
     accessor: Option<ReverseAccessor<'db>>,
@@ -177,28 +177,6 @@ pub(super) fn incoming_relations<'db>(
     for source in sources {
         let source_name = source.name(db).to_lowercase();
         let source_ty = Type::instance(db, &env, source.default_specialization(db));
-
-        // A model that inherits from a concrete model is reachable from its parent.
-        if source != class
-            && !model_metadata(db, source).is_proxy
-            && source
-                .explicit_bases(db)
-                .iter()
-                .filter_map(|base| concrete_model(db, base.to_class_type(db)?))
-                .any(|parent| {
-                    parent.static_class_literal(db).map(|(parent, _)| parent) == Some(class)
-                })
-        {
-            relations.push(IncomingRelation {
-                source,
-                accessor: Some(ReverseAccessor {
-                    name: Name::new(&source_name),
-                    ty: source_ty,
-                }),
-                query_name: Some(Name::new(&source_name)),
-                is_one_to_one: true,
-            });
-        }
 
         // The fields of the model itself, and the ones it inherits from abstract models.
         let declaring_classes = source
@@ -456,7 +434,7 @@ fn foreign_key_value_types<'db>(
 /// ```
 ///
 /// A reference with an app label, such as `"library.Author"`, names a model of another app.
-pub(super) fn related_model<'db>(
+fn related_model<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     declaring: StaticClassLiteral<'db>,

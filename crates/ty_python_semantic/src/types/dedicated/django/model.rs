@@ -1,5 +1,5 @@
 //! Members that Django adds to every model: the primary key, `<field>_id` attributes, generated
-//! methods, parent links, exceptions and `__init__`.
+//! methods, exceptions and `__init__`.
 
 use ruff_python_ast::name::Name;
 use ruff_python_stdlib::identifiers::is_identifier;
@@ -21,7 +21,7 @@ use crate::{Db, ProgramEnvironment};
 use super::fields::{Field, is_field_type, model_field_type, model_metadata, own_model_fields};
 use super::managers::ModelKeywords;
 use super::project::project_models;
-use super::relations::{is_foreign_key, refined_field_type, related_model};
+use super::relations::{is_foreign_key, refined_field_type};
 use super::{inherits_from, is_model};
 
 /// Synthesize the `__init__` method of a model, with one keyword parameter per name that Django's
@@ -90,7 +90,7 @@ pub(super) fn init_method<'db>(
 
 /// The keyword-only parameters for the names that Django's `Model.__init__` and
 /// `QuerySet.update()` accept for a model: its fields, `<foreign key>_id`, `pk`, `id` when no
-/// field is the primary key, the links to its concrete parents and its properties.
+/// field is the primary key and its properties.
 ///
 /// A field's parameter has the type that an assignment to the field accepts, except that the
 /// constructor (`keywords_kind` is [`ModelKeywords::Constructor`]) does not accept a query
@@ -200,13 +200,6 @@ pub(super) fn field_keyword_parameters<'db>(
             if is_relation {
                 keywords.push((Name::new(format!("{}_id", field.name)), any));
             }
-        }
-
-        // A model that inherits from a concrete model has an automatic link to that parent.
-        if base != class && !model_metadata(db, base).is_abstract {
-            let parent = base.name(db).to_lowercase();
-            keywords.push((Name::new(format!("{parent}_ptr")), any));
-            keywords.push((Name::new(format!("{parent}_ptr_id")), any));
         }
     }
     if !has_primary_key {
@@ -491,68 +484,6 @@ fn foreign_key_id_type<'db>(
     } else {
         id_ty
     })
-}
-
-/// Synthesize `<parent>_ptr` and `<parent>_ptr_id` attributes for multi-table inheritance.
-///
-/// A model that inherits from a concrete model links to it through an automatic `OneToOneField`
-/// named after the parent model. For example, `Ebook().book_ptr` has type `Book`, and
-/// `Ebook().book_ptr_id` has type `int`, matching `Book`'s automatic primary key:
-/// ```py
-/// class Book(models.Model):
-///     pass
-///
-/// class Ebook(Book):
-///     pass
-/// ```
-///
-/// This only covers the links from `class` to its direct bases. Subclasses of `class` find them
-/// through the regular attribute lookup on their base classes.
-pub(super) fn parent_link_member<'db>(
-    db: &'db dyn Db,
-    env: &ProgramEnvironment<'db>,
-    class: StaticClassLiteral<'db>,
-    specialization: Option<Specialization<'db>>,
-    name: &str,
-) -> Option<Type<'db>> {
-    let (parent_name, is_id) = match name.strip_suffix("_ptr_id") {
-        Some(parent_name) => (parent_name, true),
-        None => (name.strip_suffix("_ptr")?, false),
-    };
-
-    // A proxy model uses the database table of its parent, so there is nothing to link.
-    if model_metadata(db, class).is_proxy {
-        return None;
-    }
-
-    let parent = class
-        .explicit_bases(db)
-        .iter()
-        .filter_map(|base| concrete_model(db, base.to_class_type(db)?))
-        .find(|parent| parent.name(db).to_lowercase() == parent_name)?;
-    let parent_ty =
-        Type::instance(db, env, parent).apply_optional_specialization(db, specialization);
-
-    // A field declared with `parent_link=True` replaces the automatic link to its related model.
-    // If we cannot tell which model that is, we do not synthesize a link.
-    if own_model_fields(db, class)
-        .iter()
-        .filter(|field| field.metadata.parent_link)
-        .any(|field| {
-            related_model(db, env, class, class, field).is_none_or(|related| related == parent_ty)
-        })
-    {
-        return None;
-    }
-
-    if is_id {
-        parent_ty
-            .member(db, env, "pk")
-            .place
-            .ignore_possibly_undefined()
-    } else {
-        Some(parent_ty)
-    }
 }
 
 /// Returns the model whose database table stores the rows of `model`: a concrete model itself, or
