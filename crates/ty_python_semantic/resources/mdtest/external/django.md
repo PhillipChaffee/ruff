@@ -375,6 +375,15 @@ def _(page: Page):
     page.book = None  # error: [invalid-assignment]
 ```
 
+A `ForeignKey` adds a reverse accessor to the related model. By default, its name is the lowercase
+source model name followed by `_set`. The `related_name` parameter overrides this name:
+
+```py
+def _(author: Author):
+    reveal_type(author.book_set.all())  # revealed: QuerySet[Book, Book]
+    reveal_type(author.edited_books.all())  # revealed: QuerySet[Book, Book]
+```
+
 Setting `related_name="+"` disables the reverse accessor:
 
 ```py
