@@ -15,6 +15,7 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::fields::{Field, is_field_type, model_metadata, own_model_fields};
+use super::relations::refined_field_type;
 
 /// Synthesize `id` and `pk` attributes for Django models.
 ///
@@ -121,7 +122,9 @@ fn foreign_key_id_type<'db>(
     field: &Field<'db>,
     specialization: Option<Specialization<'db>>,
 ) -> Option<Type<'db>> {
-    let field_ty = field.ty.apply_optional_specialization(db, specialization);
+    let field_ty = refined_field_type(db, env, class, &field.name, field.ty)
+        .unwrap_or(field.ty)
+        .apply_optional_specialization(db, specialization);
     let foreign_key = KnownClass::DjangoForeignKey.try_to_class_literal(db, env)?;
     if !field_ty
         .nominal_class(db, env)?
