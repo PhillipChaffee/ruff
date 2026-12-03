@@ -39,6 +39,9 @@ pub(super) struct Field<'db> {
     /// The type of the first argument of the field construction, which names the related model
     /// of a relation field: `Author` or `"Author"` in `ForeignKey(Author, ...)`.
     pub(super) to: Option<Type<'db>>,
+    /// The type of the `through` argument of a `ManyToManyField`, which names the model of the
+    /// intermediate table.
+    pub(super) through: Option<Type<'db>>,
     pub(super) metadata: FieldMetadata,
 }
 
@@ -103,6 +106,7 @@ impl<'db> Field<'db> {
             name,
             ty,
             to: None,
+            through: None,
             metadata: FieldMetadata::default(),
         };
         let Some(call) = value.and_then(ast::Expr::as_call_expr) else {
@@ -126,6 +130,7 @@ impl<'db> Field<'db> {
                 .map(|value| Name::new(value.value(db)))
         };
 
+        field.through = keyword("through");
         if let Some(name) = string("name")
             && !name.is_empty()
         {
@@ -137,6 +142,7 @@ impl<'db> Field<'db> {
         field.metadata.to_field = string("to_field");
         field.metadata.related_name = string("related_name");
         field.metadata.related_query_name = string("related_query_name");
+        field.metadata.symmetrical = keyword("symmetrical").and_then(Type::as_bool_literal);
         Some(field)
     }
 }
@@ -150,6 +156,8 @@ pub(super) struct FieldMetadata {
     pub(super) to_field: Option<Name>,
     pub(super) related_name: Option<Name>,
     pub(super) related_query_name: Option<Name>,
+    /// The `symmetrical` argument of a `ManyToManyField`, if it is a bool literal.
+    pub(super) symmetrical: Option<bool>,
 }
 
 /// All fields defined on this Django model (not including base class fields).
@@ -489,7 +497,10 @@ fn converted_field_type<'db>(
 ) -> Option<Type<'db>> {
     let (field_class, _) = ty.nominal_class(db, env)?.static_class_literal(db)?;
     // The values of relation fields are typed separately, from their related model.
-    if !inherits_from(db, field_class, KnownClass::DjangoField) || is_foreign_key(db, field_class) {
+    if !inherits_from(db, field_class, KnownClass::DjangoField)
+        || is_foreign_key(db, field_class)
+        || inherits_from(db, field_class, KnownClass::DjangoManyToManyField)
+    {
         return None;
     }
     // The stubs declare the value types of Django's own fields, so only the methods and bases of
