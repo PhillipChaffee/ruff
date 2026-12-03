@@ -183,7 +183,6 @@ impl InstanceDictionary {
             | KnownClass::DjangoForeignKey
             | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
-            | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
             | KnownClass::DjangoAggregate

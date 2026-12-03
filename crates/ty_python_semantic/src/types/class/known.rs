@@ -169,7 +169,6 @@ pub enum KnownClass {
     DjangoForeignKey,
     DjangoManyToManyField,
     DjangoOneToOneField,
-    DjangoLazySettings,
     DjangoBaseManager,
     DjangoQuerySet,
     DjangoAggregate,
@@ -308,7 +307,6 @@ impl KnownClass {
             | Self::DjangoForeignKey
             | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
-            | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
             | Self::DjangoAggregate
@@ -457,7 +455,6 @@ impl KnownClass {
             | Self::DjangoForeignKey
             | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
-            | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
             | Self::DjangoAggregate
@@ -603,7 +600,6 @@ impl KnownClass {
             | KnownClass::DjangoForeignKey
             | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
-            | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
             | KnownClass::DjangoAggregate
@@ -734,7 +730,6 @@ impl KnownClass {
             | KnownClass::DjangoForeignKey
             | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
-            | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
             | KnownClass::DjangoAggregate
@@ -864,7 +859,6 @@ impl KnownClass {
             | KnownClass::DjangoForeignKey
             | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
-            | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
             | KnownClass::DjangoAggregate
@@ -1007,7 +1001,6 @@ impl KnownClass {
             | Self::DjangoForeignKey
             | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
-            | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
             | Self::DjangoAggregate
@@ -1139,7 +1132,6 @@ impl KnownClass {
             | KnownClass::DjangoForeignKey
             | KnownClass::DjangoManyToManyField
             | KnownClass::DjangoOneToOneField
-            | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
             | KnownClass::DjangoAggregate
@@ -1283,7 +1275,6 @@ impl KnownClass {
             Self::DjangoForeignKey => "ForeignKey",
             Self::DjangoManyToManyField => "ManyToManyField",
             Self::DjangoOneToOneField => "OneToOneField",
-            Self::DjangoLazySettings => "LazySettings",
             Self::DjangoBaseManager => "BaseManager",
             Self::DjangoQuerySet => "QuerySet",
             Self::DjangoAggregate => "Aggregate",
@@ -1731,7 +1722,6 @@ impl KnownClass {
             Self::DjangoForeignKey => KnownModule::DjangoDbModelsFieldsRelated,
             Self::DjangoManyToManyField => KnownModule::DjangoDbModelsFieldsRelated,
             Self::DjangoOneToOneField => KnownModule::DjangoDbModelsFieldsRelated,
-            Self::DjangoLazySettings => KnownModule::DjangoConf,
             Self::DjangoBaseManager => KnownModule::DjangoDbModelsManager,
             Self::DjangoQuerySet => KnownModule::DjangoDbModelsQuery,
             Self::DjangoAggregate => KnownModule::DjangoDbModelsAggregates,
@@ -1866,7 +1856,6 @@ impl KnownClass {
             | Self::DjangoForeignKey
             | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
-            | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
             | Self::DjangoAggregate
@@ -1981,7 +1970,6 @@ impl KnownClass {
             "ForeignKey" => &[Self::DjangoForeignKey],
             "ManyToManyField" => &[Self::DjangoManyToManyField],
             "OneToOneField" => &[Self::DjangoOneToOneField],
-            "LazySettings" => &[Self::DjangoLazySettings],
             "BaseManager" => &[Self::DjangoBaseManager],
             "QuerySet" => &[Self::DjangoQuerySet],
             "Aggregate" => &[Self::DjangoAggregate],
@@ -2118,7 +2106,6 @@ impl KnownClass {
             | Self::DjangoForeignKey
             | Self::DjangoManyToManyField
             | Self::DjangoOneToOneField
-            | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
             | Self::DjangoAggregate
