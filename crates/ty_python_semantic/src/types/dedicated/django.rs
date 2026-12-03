@@ -22,7 +22,7 @@ use managers::{ModelKeywords, model_keywords_method};
 pub(in crate::types) use model::synthesized_member_names;
 use model::{
     date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
-    primary_key_member,
+    parent_link_member, primary_key_member,
 };
 use relations::reverse_accessor;
 pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
@@ -75,6 +75,7 @@ pub(in crate::types) fn synthesized_member<'db>(
         name,
         "id" | "pk" | "DoesNotExist" | "MultipleObjectsReturned"
     ) || name.ends_with("_id")
+        || name.ends_with("_ptr")
         || name.starts_with("get_") && name.ends_with("_display")
         || name.starts_with("get_next_by_")
         || name.starts_with("get_previous_by_"))
@@ -88,6 +89,7 @@ pub(in crate::types) fn synthesized_member<'db>(
         _ => display_method(db, env, class, specialization, name)
             .or_else(|| date_navigation_method(db, env, class, specialization, name))
             .or_else(|| foreign_key_id_member(db, env, class, specialization, name))
+            .or_else(|| parent_link_member(db, env, class, specialization, name))
             .or_else(|| reverse_accessor(db, class, name)),
     }
 }

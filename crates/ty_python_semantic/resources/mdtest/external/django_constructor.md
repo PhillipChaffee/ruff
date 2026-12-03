@@ -50,7 +50,7 @@ Positional arguments are not checked:
 Book(1, "Dune", 1)  # ok
 ```
 
-A model also accepts the fields of its base classes:
+A model also accepts the fields of its base classes, and the link to a concrete parent:
 
 ```py
 class Timestamped(models.Model):
@@ -63,6 +63,7 @@ class Ebook(Book, Timestamped):
     size = models.IntegerField()
 
 def _(book: Book):
+    Ebook(title="Dune", created="2024-01-01", size=1, book_ptr=book)  # ok
     Ebook(size=None)  # error: [invalid-argument-type]
     Ebook(pages=1)  # error: [unknown-argument]
 ```
