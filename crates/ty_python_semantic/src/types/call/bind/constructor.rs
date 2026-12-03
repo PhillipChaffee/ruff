@@ -537,13 +537,12 @@ impl<'db> ConstructorBinding<'db> {
             // `null=True` is applied to the final return type once the call has been checked, see
             // `django::nullable_field_type`.
             if let [write, read] = types.as_mut_slice()
-                && (write.is_none() || read.is_none())
                 && django::is_foreign_key(db, class_literal)
                 && let Some((write_model, read_model)) =
                     django::foreign_key_model_type(db, env, overload)
             {
-                write.get_or_insert(write_model);
-                read.get_or_insert(read_model);
+                *write = Some(write_model);
+                *read = Some(read_model);
             }
             if let Some(previous) = &mut combined {
                 for (previous, inferred) in previous.iter_mut().zip(types) {

@@ -9,7 +9,7 @@ python-platform = "linux"
 
 [project]
 dependencies = [
-    "django-stubs @ git+https://github.com/typeddjango/django-stubs.git@44457d47e03845c27b560936ef0455d5dfc7b7d8",
+    "django-stubs @ git+https://github.com/typeddjango/django-stubs.git@dac9aee90311d77bd8bbc55d18e403479adece83",
     "djangorestframework==3.18.3",
     "djangorestframework-stubs==3.18.2",
 ]
@@ -259,8 +259,8 @@ As for the other fields, only a literal `True` makes an automatic field nullable
 
 ```py
 def _(flag: bool):
-    reveal_type(models.AutoField(primary_key=True, null=False))  # revealed: AutoField[int | str, int]
-    reveal_type(models.AutoField(primary_key=True, null=flag))  # revealed: AutoField[int | str, int]
+    reveal_type(models.AutoField(primary_key=True, null=False))  # revealed: AutoField[int | str | None, int]
+    reveal_type(models.AutoField(primary_key=True, null=flag))  # revealed: AutoField[int | str | None, int]
 ```
 
 ## Annotated fields

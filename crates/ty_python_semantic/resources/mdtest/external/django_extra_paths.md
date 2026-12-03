@@ -12,7 +12,7 @@ extra-paths = ["/src/server"]
 
 [project]
 dependencies = [
-    "django-stubs @ git+https://github.com/typeddjango/django-stubs.git@44457d47e03845c27b560936ef0455d5dfc7b7d8",
+    "django-stubs @ git+https://github.com/typeddjango/django-stubs.git@dac9aee90311d77bd8bbc55d18e403479adece83",
 ]
 ```
 
