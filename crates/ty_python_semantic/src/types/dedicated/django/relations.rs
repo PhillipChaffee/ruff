@@ -12,7 +12,6 @@ use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Ty
 use crate::{Db, ProgramEnvironment};
 
 use super::fields::{Field, model_metadata, own_model_fields, specialized_field_type};
-use super::managers::default_manager;
 use super::model::concrete_model;
 use super::project::project_models;
 use super::{inherits_from, is_model};
@@ -107,8 +106,7 @@ pub(super) fn reverse_accessor<'db>(
     class: StaticClassLiteral<'db>,
     name: &str,
 ) -> Option<Type<'db>> {
-    if declares_member(db, class, name) || name == "objects" && default_manager(db, class).is_none()
-    {
+    if declares_member(db, class, name) || name == "objects" {
         return None;
     }
     incoming_relations(db, class)

@@ -2037,20 +2037,6 @@ impl<'db> Bindings<'db> {
                     },
 
                     Type::BoundMethod(bound_method)
-                        if bound_method
-                            .function(db)
-                            .is_some_and(|function| function.name(db) == "from_queryset")
-                            && let Some(manager) = django::from_queryset_return_type(
-                                db,
-                                env,
-                                bound_method.self_instance(db),
-                                overload,
-                            ) =>
-                    {
-                        overload.set_return_type(manager);
-                    }
-
-                    Type::BoundMethod(bound_method)
                         if let Type::PropertyInstance(property) =
                             bound_method.self_instance(db)
                             && let Some(function) = bound_method.function(db)
