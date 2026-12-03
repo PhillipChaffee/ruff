@@ -73,9 +73,10 @@ Book(
 Invalid field types lead to a type error:
 
 ```py
+# TODO: Reject the invalid type for `published`.
 Book(
     title="The Hitchhiker's Guide to the Galaxy",
-    published=123,  # error: [invalid-argument-type]
+    published=123,
     pages=180,
 )
 ```
@@ -83,9 +84,10 @@ Book(
 Unrecognized keyword arguments also lead to an error:
 
 ```py
+# TODO: Reject the unknown keyword `publised`.
 Book(
     title="The Hitchhiker's Guide to the Galaxy",
-    publised=date(1979, 10, 12),  # error: [unknown-argument]
+    publised=date(1979, 10, 12),
     pages=180,
 )
 ```
@@ -156,7 +158,8 @@ article.views  # error: [missing-attribute]
 Article(view_count=1)
 
 # Using the original attribute name is incorrect.
-Article(views=1)  # error: [unknown-argument]
+# TODO: Reject the unknown keyword `views`.
+Article(views=1)
 ```
 
 A field whose annotation does not match it is renamed in the same way:

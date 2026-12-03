@@ -285,10 +285,6 @@ pub enum KnownModule {
     DjangoDbModelsFields,
     #[strum(serialize = "django.db.models.fields.related")]
     DjangoDbModelsFieldsRelated,
-    #[strum(serialize = "django.db.models.manager")]
-    DjangoDbModelsManager,
-    #[strum(serialize = "django.db.models.query")]
-    DjangoDbModelsQuery,
     #[strum(serialize = "factory.base")]
     FactoryBase,
     #[strum(serialize = "pydantic.config")]
@@ -355,8 +351,6 @@ impl KnownModule {
             Self::DjangoDbModelsBase => "django.db.models.base",
             Self::DjangoDbModelsFields => "django.db.models.fields",
             Self::DjangoDbModelsFieldsRelated => "django.db.models.fields.related",
-            Self::DjangoDbModelsManager => "django.db.models.manager",
-            Self::DjangoDbModelsQuery => "django.db.models.query",
             Self::FactoryBase => "factory.base",
             Self::PydanticConfig => "pydantic.config",
             Self::PydanticFields => "pydantic.fields",
@@ -397,8 +391,6 @@ impl KnownModule {
             | Self::DjangoDbModelsBase
             | Self::DjangoDbModelsFields
             | Self::DjangoDbModelsFieldsRelated
-            | Self::DjangoDbModelsManager
-            | Self::DjangoDbModelsQuery
             | Self::FactoryBase
             | Self::PydanticConfig
             | Self::PydanticFields

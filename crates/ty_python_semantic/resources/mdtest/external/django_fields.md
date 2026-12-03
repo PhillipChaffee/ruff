@@ -61,50 +61,6 @@ def _():
     Member.objects.values_list("shelf__limit")  # ok
 ```
 
-The keywords take the values of the field that the call creates, not those of the annotation. A
-nullable field accepts `None` even if its annotation leaves `None` out, so the mistake is reported
-once, at the declaration:
-
-```py
-class Volume(models.Model):
-    # error: [invalid-assignment] "Object of type `CharField[str | int | None, str | None]` is not assignable to `CharField[str | int, str]`"
-    subtitle: models.CharField = models.CharField(max_length=10, null=True)
-    # error: [invalid-assignment] "Object of type `ForeignKey[Shelf | None, Shelf | None]` is not assignable to `ForeignKey[Shelf, Shelf]`"
-    shelf: "models.ForeignKey[Shelf, Shelf]" = models.ForeignKey(Shelf, null=True, on_delete=models.SET_NULL)
-
-def _(volume: Volume):
-    reveal_type(volume.subtitle)  # revealed: str
-    reveal_type(volume.shelf_id)  # revealed: int | None
-
-    Volume(subtitle=None, shelf=None)  # ok
-    Volume.objects.create(subtitle=None, shelf=None)  # ok
-    Volume.objects.update(subtitle=None, shelf=None)  # ok
-    Volume.objects.update(subtitle=models.F("subtitle"), shelf=models.F("shelf"))  # ok
-    Volume(shelf=models.F("shelf"))  # error: [invalid-argument-type] "Expected `Shelf | None`, found `F`"
-
-async def _():
-    await Volume.objects.acreate(subtitle=None)  # ok
-    await Volume.objects.aupdate(subtitle=None)  # ok
-```
-
-An annotation that the field matches, but that narrows its types, decides the types of the keywords.
-Here the field comes from a function whose return type leaves the types open:
-
-```py
-from typing import Any
-
-def char_field() -> models.CharField[Any, Any]:
-    return models.CharField(max_length=5)
-
-class Leaflet(models.Model):
-    title: "models.CharField[str, str]" = char_field()  # ok
-
-def _():
-    Leaflet(title="Dune")  # ok
-    Leaflet(title=1)  # error: [invalid-argument-type]
-    Leaflet.objects.update(title=1)  # error: [invalid-argument-type]
-```
-
 An annotation that includes `None`, an annotation of a non-nullable field, and a field without an
 annotation are fine:
 
@@ -259,57 +215,6 @@ A field also accepts a query expression, which Django turns into SQL when it sav
 def _(book: Book):
     book.pages = models.F("pages") + 1  # ok
     book.title = models.Value("Dune")  # ok
-```
-
-`update()` and `aupdate()` set the fields in the database, so their keywords accept the same values
-as an assignment, including expressions:
-
-```py
-def _():
-    Book.objects.update(title=models.F("title"), pages=models.F("pages") + 1)  # ok
-    Book.objects.filter(pages=0).update(title=models.Value("Untitled"))  # ok
-    Book.objects.update(title=None)  # error: [invalid-argument-type]
-
-async def _():
-    await Book.objects.aupdate(pages=models.F("pages") + 1)  # ok
-```
-
-The constructor and `create()` store the value on the instance as an assignment does, and Django
-resolves an expression when it inserts the row. An expression that refers to a column, such as
-`F("pages")`, raises a `ValueError` at that point, because the row does not exist yet, but we do not
-distinguish such expressions from the others:
-
-```py
-def _():
-    Book(title=models.Value("Dune"), pages=models.Value(412))  # ok
-    Book.objects.create(title=models.Value("Dune"), pages=412)  # ok
-    Book(pages=None)  # error: [invalid-argument-type]
-```
-
-A foreign key is different. The constructor and `create()` assign it through Django's relation
-descriptor, which raises a `ValueError` for a value that is neither a model instance nor `None`.
-`update()` writes the column directly, so it accepts an expression:
-
-```py
-class Author(models.Model):
-    name = models.CharField(max_length=100)
-
-class Novel(models.Model):
-    author = models.ForeignKey(Author, on_delete=models.CASCADE)
-
-def _(author: Author):
-    Novel(author=author)  # ok
-    Novel(author=models.F("author"))  # error: [invalid-argument-type]
-    Novel.objects.create(author=models.Value(1))  # error: [invalid-argument-type]
-    Novel.objects.update(author=models.F("author"))  # ok
-```
-
-The `<field>_id` keyword of a foreign key accepts any value:
-
-```py
-def _():
-    Novel(author_id=models.F("author_id"))  # ok
-    Novel.objects.update(author_id=models.F("author_id"))  # ok
 ```
 
 ## Fields that convert their values
