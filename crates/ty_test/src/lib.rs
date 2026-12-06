@@ -51,6 +51,7 @@ pub fn run(
     options: RunOptions,
 ) -> anyhow::Result<()> {
     let mut db = db::Db::setup();
+    let mut installed_dependencies = external_dependencies::InstalledDependencies::default();
     let fixture_paths = FixturePaths {
         absolute: absolute_fixture_path,
         relative: relative_fixture_path,
@@ -70,6 +71,7 @@ pub fn run(
         |test, assertion, output_format| {
             run_test(
                 &mut db,
+                &mut installed_dependencies,
                 fixture_paths,
                 test,
                 assertion,
@@ -89,6 +91,7 @@ struct FixturePaths<'a> {
 
 fn run_test(
     db: &mut db::Db,
+    installed_dependencies: &mut external_dependencies::InstalledDependencies,
     fixture_paths: FixturePaths<'_>,
     test: &parser::MarkdownTest<'_, '_, MarkdownTestConfig>,
     assertion: &mut String,
@@ -149,15 +152,16 @@ fn run_test(
 
         let lockfile_path = absolute_fixture_path.with_extension("lock");
 
-        external_dependencies::setup_venv(
-            db,
-            dependencies,
-            python_version,
-            &python_platform,
-            &venv_for_external_dependencies,
-            &lockfile_path,
-        )
-        .expect("Failed to setup in-memory virtual environment with dependencies");
+        installed_dependencies
+            .setup_venv(
+                db,
+                dependencies,
+                python_version,
+                &python_platform,
+                &venv_for_external_dependencies,
+                &lockfile_path,
+            )
+            .expect("Failed to setup in-memory virtual environment with dependencies");
     }
 
     let mut typeshed_files = vec![];
