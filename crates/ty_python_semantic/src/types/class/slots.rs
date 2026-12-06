@@ -181,6 +181,8 @@ impl InstanceDictionary {
             | KnownClass::DjangoField
             | KnownClass::DjangoDateField
             | KnownClass::DjangoForeignKey
+            | KnownClass::DjangoBaseManager
+            | KnownClass::DjangoQuerySet
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
