@@ -142,6 +142,7 @@ impl<'db> Field<'db> {
         field.metadata.to_field = string("to_field");
         field.metadata.related_name = string("related_name");
         field.metadata.related_query_name = string("related_query_name");
+        field.metadata.parent_link = is_true("parent_link");
         field.metadata.symmetrical = keyword("symmetrical").and_then(Type::as_bool_literal);
         Some(field)
     }
@@ -149,11 +150,13 @@ impl<'db> Field<'db> {
 
 /// Metadata extracted from a Django field's construction.
 #[derive(Debug, Clone, Default, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
+#[expect(clippy::struct_excessive_bools)]
 pub(super) struct FieldMetadata {
     pub(super) primary_key: bool,
     pub(super) has_choices: bool,
     pub(super) null: bool,
     pub(super) to_field: Option<Name>,
+    pub(super) parent_link: bool,
     pub(super) related_name: Option<Name>,
     pub(super) related_query_name: Option<Name>,
     /// The `symmetrical` argument of a `ManyToManyField`, if it is a bool literal.
