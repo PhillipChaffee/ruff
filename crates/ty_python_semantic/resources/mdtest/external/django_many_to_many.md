@@ -96,6 +96,24 @@ reveal_type(Magazine.tags.through)  # revealed: type[Magazine_tags]
 Magazine(tags=[])  # error: [unknown-argument]
 ```
 
+The manager has the methods of the related model's default manager:
+
+```py
+class GenreQuerySet(models.QuerySet["Genre"]):
+    def popular(self) -> "GenreQuerySet":
+        return self.filter(pk__lt=10)
+
+class Genre(models.Model):
+    objects = GenreQuerySet.as_manager()
+
+class Film(models.Model):
+    genres = models.ManyToManyField(Genre)
+
+def _(film: Film):
+    reveal_type(film.genres.popular())  # revealed: GenreQuerySet
+    reveal_type(film.genres.first())  # revealed: Genre | None
+```
+
 `create()` of the manager takes the keywords of the related model's constructor, and the
 `through_defaults` of the intermediate model:
 
