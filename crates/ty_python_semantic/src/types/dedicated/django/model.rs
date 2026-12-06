@@ -12,7 +12,7 @@ use crate::types::attribute_write::{DescriptorSetterDomain, descriptor_setter_do
 use crate::types::class::{ClassLiteral, DynamicClassAnchor, DynamicClassLiteral};
 use crate::types::member::class_member;
 use crate::types::{
-    BindingContext, BoundTypeVarInstance, ClassBase, GenericContext, KnownClass,
+    BindingContext, BoundTypeVarInstance, ClassBase, ClassType, GenericContext, KnownClass,
     MemberLookupPolicy, Parameter, Parameters, SelfTypeVarOrigin, Signature, Specialization,
     StaticClassLiteral, Type, UnionType,
 };
@@ -484,6 +484,25 @@ fn foreign_key_id_type<'db>(
     } else {
         id_ty
     })
+}
+
+/// Returns the model whose database table stores the rows of `model`: a concrete model itself, or
+/// the nearest concrete parent of a proxy model. Abstract models have no database table.
+pub(super) fn concrete_model<'db>(
+    db: &'db dyn Db,
+    model: ClassType<'db>,
+) -> Option<ClassType<'db>> {
+    let metadata = |class: ClassType<'db>| {
+        let (class, _) = class.static_class_literal(db)?;
+        is_model(db, class).then(|| model_metadata(db, class))
+    };
+    if metadata(model)?.is_abstract {
+        return None;
+    }
+    model
+        .iter_mro(db)
+        .filter_map(ClassBase::into_class)
+        .find(|base| metadata(*base).is_some_and(|base| !base.is_abstract && !base.is_proxy))
 }
 
 /// Synthesize `get_<field>_display()` for fields with `choices` defined.

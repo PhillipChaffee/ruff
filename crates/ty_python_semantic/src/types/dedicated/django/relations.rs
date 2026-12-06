@@ -12,6 +12,7 @@ use crate::types::{ClassBase, KnownClass, Specialization, StaticClassLiteral, Ty
 use crate::{Db, ProgramEnvironment};
 
 use super::fields::{Field, model_metadata, own_model_fields, specialized_field_type};
+use super::model::concrete_model;
 use super::project::project_models;
 use super::{inherits_from, is_model};
 
@@ -141,6 +142,22 @@ fn declares_member<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>, name: &
 /// Author().book_set  # the reverse accessor
 /// Author.objects.filter(book__title="Dune")  # the query name
 /// ```
+///
+/// Django adds the reverse accessor of a relation to the concrete model of its related model, so
+/// the reverse accessor of a relation to a proxy model belongs to the concrete model, and the
+/// proxy models inherit it from there. The relation has a query name on both models:
+/// ```py
+/// class BookProxy(Book):
+///     class Meta:
+///         proxy = True
+///
+/// class Reader(models.Model):
+///     wish = models.ForeignKey(BookProxy, on_delete=models.CASCADE, related_name="wishers")
+///
+/// Book().wishers  # the reverse accessor, also available as `BookProxy().wishers`
+/// Book.objects.filter(wishers__id=1)
+/// BookProxy.objects.filter(wishers__id=1)
+/// ```
 #[salsa::tracked(returns(ref), cycle_initial=|_, _, _, _| IncomingRelations::default(), heap_size=ruff_memory_usage::heap_size)]
 pub(super) fn incoming_relations<'db>(
     db: &'db dyn Db,
@@ -149,6 +166,7 @@ pub(super) fn incoming_relations<'db>(
     let file = class.body_scope(db).program_file(db);
     let env = ProgramEnvironment::from_file(file);
     let target = Type::instance(db, &env, class.default_specialization(db));
+    let concrete_target = concrete_model(db, class.default_specialization(db));
 
     let sources = project_models(db, file)
         // Abstract models have no table, so nothing can refer to their rows.
@@ -200,9 +218,21 @@ pub(super) fn incoming_relations<'db>(
                     }
                     continue;
                 };
-                if related != target {
+                let related_concrete = related
+                    .nominal_class(db, &env)
+                    .and_then(|related| concrete_model(db, related));
+                if related != target
+                    && (concrete_target.is_none() || related_concrete != concrete_target)
+                {
                     continue;
                 }
+                // Django adds the reverse accessor to the concrete model of the related model,
+                // even when the field refers to a proxy model (or a proxy of a proxy), and the
+                // proxy models inherit it from there.
+                let has_accessor = match related_concrete {
+                    Some(concrete) => concrete == class.default_specialization(db),
+                    None => related == target,
+                };
 
                 let is_one_to_one = inherits_from(db, field_class, KnownClass::DjangoOneToOneField);
                 let metadata = &field.metadata;
@@ -253,12 +283,14 @@ pub(super) fn incoming_relations<'db>(
                 } else {
                     related_manager(db, &env, source_ty)
                 };
-                let accessor = accessor_name
-                    .zip(accessor_ty)
-                    .map(|(name, ty)| ReverseAccessor {
-                        name: Name::new(name),
-                        ty,
-                    });
+                let accessor =
+                    accessor_name
+                        .zip(accessor_ty)
+                        .filter(|_| has_accessor)
+                        .map(|(name, ty)| ReverseAccessor {
+                            name: Name::new(name),
+                            ty,
+                        });
                 relations.push(IncomingRelation {
                     source,
                     accessor,
@@ -333,12 +365,13 @@ fn many_related_manager<'db>(
 }
 
 /// django-stubs annotates `ForeignKey.__init__`'s `to` parameter as `type[Model] | str`.
-/// Use the supplied model class to fill missing read and write types on the descriptor.
+/// Use the supplied model class to fill missing write and read types on the descriptor, in that
+/// order.
 pub(in crate::types) fn foreign_key_model_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     binding: &Binding<'db>,
-) -> Option<Type<'db>> {
+) -> Option<(Type<'db>, Type<'db>)> {
     let to = binding.parameter_type_by_name(db, "to", false).ok()??;
     let null = binding.parameter_type_by_name(db, "null", false).ok()?;
     let is_nullable = null.and_then(Type::as_bool_literal) == Some(true);
@@ -350,11 +383,43 @@ pub(in crate::types) fn foreign_key_model_type<'db>(
         None if is_nullable && to.as_string_literal().is_some() => Type::any(),
         None => return None,
     };
-    Some(if is_nullable {
-        UnionType::from_two_elements(db, env, model, Type::none(db, env))
-    } else {
-        model
-    })
+    Some(foreign_key_value_types(db, env, model, is_nullable))
+}
+
+/// Return the write and read types of a foreign key to `model`.
+///
+/// Django checks an assigned instance against the concrete model of the related model, so a
+/// foreign key to a proxy model accepts any instance of the model that the proxy is based on, but
+/// still returns the proxy model:
+/// ```py
+/// class BookProxy(Book):
+///     class Meta:
+///         proxy = True
+///
+/// class Reader(models.Model):
+///     favourite = models.ForeignKey(BookProxy, on_delete=models.CASCADE)
+///
+/// reader.favourite = Book()  # ok
+/// reveal_type(reader.favourite)  # BookProxy
+/// ```
+fn foreign_key_value_types<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    model: Type<'db>,
+    is_nullable: bool,
+) -> (Type<'db>, Type<'db>) {
+    let write = model
+        .nominal_class(db, env)
+        .and_then(|class| concrete_model(db, class))
+        .map_or(model, |concrete| Type::instance(db, env, concrete));
+    let with_none = |ty| {
+        if is_nullable {
+            UnionType::from_two_elements(db, env, ty, Type::none(db, env))
+        } else {
+            ty
+        }
+    };
+    (with_none(write), with_none(model))
 }
 
 /// Return the model that a relation field of `model` refers to. `declaring` is the class whose
@@ -500,12 +565,8 @@ pub(in crate::types) fn refined_field_type<'db>(
         .iter()
         .find(|field| field.name == name)?;
     let model = related_model(db, env, class, class, field)?;
-    let value = if field.metadata.null {
-        UnionType::from_two_elements(db, env, model, Type::none(db, env))
-    } else {
-        model
-    };
-    specialized_field_type(db, env, field_class, value, value)
+    let (write, read) = foreign_key_value_types(db, env, model, field.metadata.null);
+    specialized_field_type(db, env, field_class, write, read)
 }
 
 /// Return a more precise type for the `ManyToManyField` `name` of the model `class`, if the
