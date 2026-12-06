@@ -1,4 +1,4 @@
-//! Support for Django models.
+//! Support for Django models, managers and querysets, as typed by django-stubs.
 //!
 //! The members that Django creates at runtime are synthesized by [`synthesized_member`].
 
