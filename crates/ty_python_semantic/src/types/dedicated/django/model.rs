@@ -122,7 +122,11 @@ fn foreign_key_id_type<'db>(
     specialization: Option<Specialization<'db>>,
 ) -> Option<Type<'db>> {
     let field_ty = field.ty.apply_optional_specialization(db, specialization);
-    if !is_field_type(db, env, field_ty, KnownClass::DjangoForeignKey) {
+    let foreign_key = KnownClass::DjangoForeignKey.try_to_class_literal(db, env)?;
+    if !field_ty
+        .nominal_class(db, env)?
+        .is_subtype_of_class_literal(db, foreign_key.into())
+    {
         return None;
     }
 
