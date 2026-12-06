@@ -19,10 +19,10 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::fields::{Field, is_field_type, model_field_type, model_metadata, own_model_fields};
-use super::is_model;
 use super::managers::ModelKeywords;
 use super::project::project_models;
 use super::relations::{is_foreign_key, refined_field_type};
+use super::{inherits_from, is_model};
 
 /// Synthesize the `__init__` method of a model, with one keyword parameter per name that Django's
 /// `Model.__init__` accepts.
@@ -95,7 +95,9 @@ pub(super) fn init_method<'db>(
 /// A field's parameter has the type that an assignment to the field accepts, except that the
 /// constructor (`keywords_kind` is [`ModelKeywords::Constructor`]) does not accept a query
 /// expression for a foreign key. Every parameter is optional because fields can be assigned after
-/// construction, and `update()` sets only the fields that it names.
+/// construction, and `update()` sets only the fields that it names. The forward side of a
+/// many-to-many relation is left out: Django prohibits assigning to it, and `update()` cannot set
+/// it.
 ///
 /// The parameters do not depend on an `__init__` that the model or a base class defines, because
 /// `update()` does not call the constructor:
@@ -155,6 +157,15 @@ pub(super) fn field_keyword_parameters<'db>(
             let Some(field_class) = field_ty.nominal_class(db, env) else {
                 continue;
             };
+            // Django prohibits assigning to the forward side of a many-to-many relation.
+            if field_class
+                .static_class_literal(db)
+                .is_some_and(|(field_class, _)| {
+                    inherits_from(db, field_class, KnownClass::DjangoManyToManyField)
+                })
+            {
+                continue;
+            }
             // The first type argument of `Field`, which the stubs use for the values that the
             // field accepts, other than query expressions.
             let stub_set_ty = || {
