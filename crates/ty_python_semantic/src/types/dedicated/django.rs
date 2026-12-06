@@ -11,6 +11,7 @@ use crate::{Db, ProgramEnvironment};
 mod fields;
 mod managers;
 mod model;
+mod project;
 mod relations;
 
 pub(in crate::types) use fields::{
@@ -23,6 +24,7 @@ use model::{
     date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
     primary_key_member,
 };
+use relations::reverse_accessor;
 pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
 
 /// Returns whether `class` is the known class `known` or a subclass of it.
@@ -67,7 +69,8 @@ pub(in crate::types) fn synthesized_member<'db>(
     if name.starts_with('_') || !is_model(db, class) {
         return None;
     }
-    // A quick filter on the name of the members that depend on the fields of the model.
+    // A quick filter on the name of the members that depend on the fields of the model. A reverse
+    // accessor can have any name.
     if !(matches!(
         name,
         "id" | "pk" | "DoesNotExist" | "MultipleObjectsReturned"
@@ -76,14 +79,16 @@ pub(in crate::types) fn synthesized_member<'db>(
         || name.starts_with("get_next_by_")
         || name.starts_with("get_previous_by_"))
     {
-        return renamed_field(db, class, specialization, name);
+        return renamed_field(db, class, specialization, name)
+            .or_else(|| reverse_accessor(db, class, name));
     }
     match name {
         "DoesNotExist" | "MultipleObjectsReturned" => model_exception(db, env, class, name),
         "id" | "pk" => primary_key_member(db, env, class, specialization, name),
         _ => display_method(db, env, class, specialization, name)
             .or_else(|| date_navigation_method(db, env, class, specialization, name))
-            .or_else(|| foreign_key_id_member(db, env, class, specialization, name)),
+            .or_else(|| foreign_key_id_member(db, env, class, specialization, name))
+            .or_else(|| reverse_accessor(db, class, name)),
     }
 }
 
