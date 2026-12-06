@@ -360,6 +360,24 @@ def _(chapter: Chapter):
     reveal_type(chapter.book_id)  # revealed: int
 ```
 
+So does a subclass that does not declare type parameters:
+
+```py
+class PlainForeignKey(models.ForeignKey):
+    pass
+
+class Page(models.Model):
+    book = PlainForeignKey(Book, on_delete=models.CASCADE)
+    previous = PlainForeignKey("self", null=True, on_delete=models.SET_NULL)
+
+def _(page: Page):
+    reveal_type(page.book)  # revealed: Book
+    reveal_type(page.book_id)  # revealed: int
+    reveal_type(page.previous)  # revealed: Page | None
+
+    page.book = None  # error: [invalid-assignment]
+```
+
 Setting `related_name="+"` disables the reverse accessor:
 
 ```py
@@ -408,6 +426,59 @@ def _(review: Review):
     reveal_type(review.book)  # revealed: Book
 
     reveal_type(review.book_id)  # revealed: str
+```
+
+### String references
+
+The related model can be given as the name of a model in the same module, or as `"self"` for the
+model that declares the field:
+
+```py
+from django.db import models
+
+class Author(models.Model):
+    mentor = models.ForeignKey("self", null=True, on_delete=models.SET_NULL)
+
+class Book(models.Model):
+    author = models.ForeignKey("Author", on_delete=models.CASCADE)
+    editor = models.ForeignKey("Author", null=True, on_delete=models.SET_NULL)
+    cover = models.OneToOneField("Cover", null=True, on_delete=models.SET_NULL)
+
+class Cover(models.Model):
+    isbn = models.CharField(max_length=13, primary_key=True)
+
+def _(book: Book, author: Author):
+    reveal_type(book.author)  # revealed: Author
+    reveal_type(book.editor)  # revealed: Author | None
+    reveal_type(author.mentor)  # revealed: Author | None
+    reveal_type(book.cover)  # revealed: Cover | None
+
+    book.author = None  # error: [invalid-assignment]
+    book.editor = None  # ok
+```
+
+The type of `<field>_id` follows the primary key of the related model:
+
+```py
+def _(book: Book):
+    reveal_type(book.author_id)  # revealed: int
+    reveal_type(book.editor_id)  # revealed: int | None
+    reveal_type(book.cover_id)  # revealed: str | None
+```
+
+We do not resolve the name of something that is not a model, or a reference to an app that we cannot
+find. A foreign key declared with `null=True` is still nullable:
+
+```py
+class Review(models.Model):
+    book = models.ForeignKey("unknown_app.Book", on_delete=models.CASCADE)
+    editor = models.ForeignKey("unknown_app.Author", null=True, on_delete=models.SET_NULL)
+    missing = models.ForeignKey("Missing", on_delete=models.CASCADE)
+
+def _(review: Review):
+    reveal_type(review.book)  # revealed: Any
+    reveal_type(review.editor)  # revealed: Any | None
+    reveal_type(review.missing)  # revealed: Any
 ```
 
 ## Choices

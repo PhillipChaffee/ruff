@@ -18,7 +18,7 @@ use crate::types::{
 };
 use crate::{Db, ProgramEnvironment};
 
-use super::relations::is_foreign_key;
+use super::relations::{is_foreign_key, refined_field_type};
 use super::{inherits_from, is_django_file, is_model};
 
 /// The type of a Django model field, and metadata extracted from the field construction.
@@ -36,6 +36,9 @@ pub(super) struct Field<'db> {
     /// field construction has a `name` argument.
     pub(super) symbol: Name,
     pub(super) ty: Type<'db>,
+    /// The type of the first argument of the field construction, which names the related model
+    /// of a relation field: `Author` or `"Author"` in `ForeignKey(Author, ...)`.
+    pub(super) to: Option<Type<'db>>,
     pub(super) metadata: FieldMetadata,
 }
 
@@ -99,12 +102,17 @@ impl<'db> Field<'db> {
             symbol: name.clone(),
             name,
             ty,
+            to: None,
             metadata: FieldMetadata::default(),
         };
         let Some(call) = value.and_then(ast::Expr::as_call_expr) else {
             return Some(field);
         };
 
+        field.to = call
+            .arguments
+            .find_argument_value("to", 0)
+            .map(|to| definition_expression_type(db, definition, to));
         // The type of the keyword argument `name`, if the call passes it.
         let keyword = |name: &str| {
             call.arguments
@@ -299,13 +307,26 @@ pub(in crate::types) fn is_renamed_field<'db>(
             .any(|field| field.symbol == name && field.name != name)
 }
 
+/// Return a more precise type for the field `name` of the model `class`, whose type according to
+/// the stubs is `ty`: a field that converts its values (see [`converted_field_type`]), or a
+/// relation field whose related model the stubs could not determine.
+pub(super) fn model_field_type<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    class: StaticClassLiteral<'db>,
+    name: &str,
+    ty: Type<'db>,
+) -> Option<Type<'db>> {
+    converted_field_type(db, env, ty).or_else(|| refined_field_type(db, env, class, name, ty))
+}
+
 /// Return the type of an instance of the field class `field_class` whose values are assigned as
 /// `write` and read as `read`.
 ///
 /// The stubs give each field class two type parameters, for the values that can be assigned to
 /// the field and for the values that it holds. A subclass that does not declare them is
 /// specialized as its nearest generic base class.
-fn specialized_field_type<'db>(
+pub(super) fn specialized_field_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     field_class: StaticClassLiteral<'db>,
@@ -457,7 +478,7 @@ fn is_nullable_field_class<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>)
 /// `to_python()`, or `Any` if neither method has a return annotation. Any value can be assigned,
 /// because the field converts it when it is saved. A field class that declares its type
 /// arguments, as in `class ListField(models.CharField[list[str], list[str]])`, keeps them.
-pub(super) fn converted_field_type<'db>(
+fn converted_field_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     ty: Type<'db>,

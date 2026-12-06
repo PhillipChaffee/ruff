@@ -12,10 +12,10 @@ mod fields;
 mod model;
 mod relations;
 
-use fields::{converted_field_type, renamed_field};
 pub(in crate::types) use fields::{
     is_nullable_field_instance, is_renamed_field, nullable_field_type,
 };
+use fields::{model_field_type, renamed_field};
 pub(in crate::types) use model::synthesized_member_names;
 use model::{date_navigation_method, display_method, foreign_key_id_member, primary_key_member};
 pub(in crate::types) use relations::{foreign_key_model_type, is_foreign_key};
@@ -76,16 +76,18 @@ pub(in crate::types) fn synthesized_member<'db>(
     }
 }
 
-/// Return a more precise type for a member of the class `class`, whose type according to the
-/// stubs is `ty`: a field that converts its values.
+/// Return a more precise type for the member `name` of the class `class`, whose type according to
+/// the stubs is `ty`: a field that converts its values, or a relation field whose related model the
+/// stubs could not determine.
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     class: StaticClassLiteral<'db>,
+    name: &str,
     ty: Type<'db>,
 ) -> Option<Type<'db>> {
     if !is_model(db, class) {
         return None;
     }
-    converted_field_type(db, env, ty)
+    model_field_type(db, env, class, name, ty)
 }
