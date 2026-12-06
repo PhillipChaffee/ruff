@@ -173,7 +173,7 @@ impl<'db> TypeInferenceBuilder<'db, '_> {
         };
         let ty = target
             .and_then(ast::Expr::as_name_expr)
-            .and_then(|name| django::type_alias_override(db, self.program_file(), &name.id))
+            .and_then(|name| django::type_alias_override(db, self.program_file(), &name.id, ty))
             .unwrap_or(ty);
         let ty = if ty.has_unguarded_alias_cycle(db) {
             if let Some(name) = target.and_then(ast::Expr::as_name_expr)
