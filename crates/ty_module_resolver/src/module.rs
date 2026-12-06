@@ -279,6 +279,10 @@ pub enum KnownModule {
     // Third-party modules
     Attr,
     Attrs,
+    #[strum(serialize = "django.conf")]
+    DjangoConf,
+    #[strum(serialize = "django.conf.global_settings")]
+    DjangoConfGlobalSettings,
     #[strum(serialize = "django.db.models.aggregates")]
     DjangoDbModelsAggregates,
     #[strum(serialize = "django.db.models.base")]
@@ -358,6 +362,8 @@ impl KnownModule {
             Self::Struct => "struct",
             Self::Attr => "attr",
             Self::Attrs => "attrs",
+            Self::DjangoConf => "django.conf",
+            Self::DjangoConfGlobalSettings => "django.conf.global_settings",
             Self::DjangoDbModelsAggregates => "django.db.models.aggregates",
             Self::DjangoDbModelsBase => "django.db.models.base",
             Self::DjangoDbModelsFields => "django.db.models.fields",
@@ -405,6 +411,8 @@ impl KnownModule {
         match self {
             Self::Attr
             | Self::Attrs
+            | Self::DjangoConf
+            | Self::DjangoConfGlobalSettings
             | Self::DjangoDbModelsAggregates
             | Self::DjangoDbModelsBase
             | Self::DjangoDbModelsFields
