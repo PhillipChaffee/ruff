@@ -18,7 +18,11 @@ pub(in crate::types) use fields::{
     is_nullable_field_instance, is_renamed_field, nullable_field_type,
 };
 use fields::{model_field_type, renamed_field};
-use managers::{ModelKeywords, model_keywords_method};
+pub(in crate::types) use managers::from_queryset_return_type;
+use managers::{
+    ModelKeywords, bound_manager, inherited_manager, manager_queryset_method,
+    model_keywords_method, related_manager_member,
+};
 pub(in crate::types) use model::synthesized_member_names;
 use model::{
     date_navigation_method, display_method, foreign_key_id_member, init_method, model_exception,
@@ -62,6 +66,13 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
+    if class.is_known(db, KnownClass::DjangoBaseManager) {
+        return manager_queryset_method(db, env, specialization?, name);
+    }
+    if let Some(member) = related_manager_member(db, env, class, specialization, name) {
+        return Some(member);
+    }
+
     if name == "__init__" && is_model(db, class) {
         return init_method(db, env, class, specialization);
     }
@@ -81,6 +92,7 @@ pub(in crate::types) fn synthesized_member<'db>(
         || name.starts_with("get_previous_by_"))
     {
         return renamed_field(db, class, specialization, name)
+            .or_else(|| inherited_manager(db, env, class, name))
             .or_else(|| reverse_accessor(db, class, name));
     }
     match name {
@@ -96,8 +108,8 @@ pub(in crate::types) fn synthesized_member<'db>(
 
 /// Return a more precise type for the member `name` of the class `class`, specialized with
 /// `specialization`, whose type according to the stubs is `ty`: a field that converts its values,
-/// a relation field whose related model the stubs could not determine, or the `create()` and
-/// `update()` methods of a manager or queryset.
+/// a relation field whose related model the stubs could not determine, a manager that is not yet
+/// bound to its model, or the `create()` and `update()` methods of a manager or queryset.
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -114,5 +126,5 @@ pub(in crate::types) fn refined_class_member<'db>(
     if !is_model(db, class) {
         return None;
     }
-    model_field_type(db, env, class, name, ty)
+    model_field_type(db, env, class, name, ty).or_else(|| bound_manager(db, env, class, ty))
 }
