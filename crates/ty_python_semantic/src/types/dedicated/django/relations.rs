@@ -41,24 +41,24 @@ struct ReverseAccessor<'db> {
 #[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 pub(super) struct IncomingRelation<'db> {
     /// The model that declares or inherits the relation field, or the child model.
-    source: StaticClassLiteral<'db>,
+    pub(super) source: StaticClassLiteral<'db>,
     /// The attribute that the relation adds to the model, if we synthesize one.
     accessor: Option<ReverseAccessor<'db>>,
     /// The name of the relation in queries, as in `Author.objects.filter(book__title="Dune")`, or
     /// `None` if the relation is hidden.
-    query_name: Option<Name>,
+    pub(super) query_name: Option<Name>,
     /// Whether a row of the model has at most one related row of `source`.
-    is_one_to_one: bool,
+    pub(super) is_one_to_one: bool,
 }
 
 /// The relations that the project's models have to a model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 pub(super) struct IncomingRelations<'db> {
-    relations: Box<[IncomingRelation<'db>]>,
+    pub(super) relations: Box<[IncomingRelation<'db>]>,
     /// Whether we know the query names of every relation to the model. A relation whose related
     /// model we cannot resolve might refer to the model, and a name that contains the app label
     /// is unknown, because we do not know the app label of a model.
-    is_complete: bool,
+    pub(super) is_complete: bool,
 }
 
 /// Synthesize the reverse accessors of a model.

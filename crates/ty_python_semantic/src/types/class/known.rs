@@ -171,6 +171,7 @@ pub enum KnownClass {
     DjangoOneToOneField,
     DjangoBaseManager,
     DjangoQuerySet,
+    DjangoAggregate,
     // factory_boy
     FactoryMetaClass,
     // Pydantic
@@ -308,6 +309,7 @@ impl KnownClass {
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
@@ -455,6 +457,7 @@ impl KnownClass {
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
@@ -599,6 +602,7 @@ impl KnownClass {
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
@@ -728,6 +732,7 @@ impl KnownClass {
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
@@ -856,6 +861,7 @@ impl KnownClass {
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
@@ -997,6 +1003,7 @@ impl KnownClass {
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
@@ -1127,6 +1134,7 @@ impl KnownClass {
             | KnownClass::DjangoOneToOneField
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
             | KnownClass::PydanticBaseSettings
@@ -1269,6 +1277,7 @@ impl KnownClass {
             Self::DjangoOneToOneField => "OneToOneField",
             Self::DjangoBaseManager => "BaseManager",
             Self::DjangoQuerySet => "QuerySet",
+            Self::DjangoAggregate => "Aggregate",
             Self::FactoryMetaClass => "FactoryMetaClass",
             Self::PydanticBaseModel => "BaseModel",
             Self::PydanticBaseSettings => "BaseSettings",
@@ -1715,6 +1724,7 @@ impl KnownClass {
             Self::DjangoOneToOneField => KnownModule::DjangoDbModelsFieldsRelated,
             Self::DjangoBaseManager => KnownModule::DjangoDbModelsManager,
             Self::DjangoQuerySet => KnownModule::DjangoDbModelsQuery,
+            Self::DjangoAggregate => KnownModule::DjangoDbModelsAggregates,
             Self::FactoryMetaClass => KnownModule::FactoryBase,
             Self::PydanticBaseModel => KnownModule::PydanticMain,
             Self::PydanticBaseSettings | Self::PydanticSettingsConfigDict => {
@@ -1848,6 +1858,7 @@ impl KnownClass {
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
@@ -1961,6 +1972,7 @@ impl KnownClass {
             "OneToOneField" => &[Self::DjangoOneToOneField],
             "BaseManager" => &[Self::DjangoBaseManager],
             "QuerySet" => &[Self::DjangoQuerySet],
+            "Aggregate" => &[Self::DjangoAggregate],
             "FactoryMetaClass" => &[Self::FactoryMetaClass],
             "KW_ONLY" => &[Self::KwOnly],
             "NamedTupleFallback" => &[Self::NamedTupleFallback],
@@ -2096,6 +2108,7 @@ impl KnownClass {
             | Self::DjangoOneToOneField
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
             | Self::PydanticBaseSettings
