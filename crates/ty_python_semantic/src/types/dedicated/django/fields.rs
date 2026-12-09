@@ -363,8 +363,8 @@ pub(super) fn default_manager_name<'db>(
 }
 
 /// Return the type of the value that the body of the class `class` assigns to `name`, such as an
-/// option of a `Meta` class.
-fn class_body_value<'db>(
+/// option of a `Meta` class or the `name` of an `AppConfig` class.
+pub(super) fn class_body_value<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     class: StaticClassLiteral<'db>,
