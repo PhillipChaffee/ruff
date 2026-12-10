@@ -186,6 +186,9 @@ impl InstanceDictionary {
             | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoBaseForm
+            | KnownClass::DrfBaseSerializer
+            | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel

@@ -172,6 +172,9 @@ pub enum KnownClass {
     DjangoLazySettings,
     DjangoBaseManager,
     DjangoQuerySet,
+    DjangoBaseForm,
+    DrfBaseSerializer,
+    DjangoApps,
     DjangoAggregate,
     // factory_boy
     FactoryMetaClass,
@@ -311,6 +314,9 @@ impl KnownClass {
             | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoBaseForm
+            | Self::DrfBaseSerializer
+            | Self::DjangoApps
             | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
@@ -460,6 +466,9 @@ impl KnownClass {
             | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoBaseForm
+            | Self::DrfBaseSerializer
+            | Self::DjangoApps
             | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
@@ -606,6 +615,9 @@ impl KnownClass {
             | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoBaseForm
+            | KnownClass::DrfBaseSerializer
+            | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
@@ -737,6 +749,9 @@ impl KnownClass {
             | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoBaseForm
+            | KnownClass::DrfBaseSerializer
+            | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
@@ -867,6 +882,9 @@ impl KnownClass {
             | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoBaseForm
+            | KnownClass::DrfBaseSerializer
+            | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
@@ -1010,6 +1028,9 @@ impl KnownClass {
             | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoBaseForm
+            | Self::DrfBaseSerializer
+            | Self::DjangoApps
             | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
@@ -1142,6 +1163,9 @@ impl KnownClass {
             | KnownClass::DjangoLazySettings
             | KnownClass::DjangoBaseManager
             | KnownClass::DjangoQuerySet
+            | KnownClass::DjangoBaseForm
+            | KnownClass::DrfBaseSerializer
+            | KnownClass::DjangoApps
             | KnownClass::DjangoAggregate
             | KnownClass::FactoryMetaClass
             | KnownClass::PydanticBaseModel
@@ -1286,6 +1310,9 @@ impl KnownClass {
             Self::DjangoLazySettings => "LazySettings",
             Self::DjangoBaseManager => "BaseManager",
             Self::DjangoQuerySet => "QuerySet",
+            Self::DjangoBaseForm => "BaseForm",
+            Self::DrfBaseSerializer => "BaseSerializer",
+            Self::DjangoApps => "Apps",
             Self::DjangoAggregate => "Aggregate",
             Self::FactoryMetaClass => "FactoryMetaClass",
             Self::PydanticBaseModel => "BaseModel",
@@ -1734,6 +1761,9 @@ impl KnownClass {
             Self::DjangoLazySettings => KnownModule::DjangoConf,
             Self::DjangoBaseManager => KnownModule::DjangoDbModelsManager,
             Self::DjangoQuerySet => KnownModule::DjangoDbModelsQuery,
+            Self::DjangoBaseForm => KnownModule::DjangoFormsForms,
+            Self::DrfBaseSerializer => KnownModule::RestFrameworkSerializers,
+            Self::DjangoApps => KnownModule::DjangoAppsRegistry,
             Self::DjangoAggregate => KnownModule::DjangoDbModelsAggregates,
             Self::FactoryMetaClass => KnownModule::FactoryBase,
             Self::PydanticBaseModel => KnownModule::PydanticMain,
@@ -1869,6 +1899,9 @@ impl KnownClass {
             | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoBaseForm
+            | Self::DrfBaseSerializer
+            | Self::DjangoApps
             | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
@@ -1984,6 +2017,9 @@ impl KnownClass {
             "LazySettings" => &[Self::DjangoLazySettings],
             "BaseManager" => &[Self::DjangoBaseManager],
             "QuerySet" => &[Self::DjangoQuerySet],
+            "BaseForm" => &[Self::DjangoBaseForm],
+            "BaseSerializer" => &[Self::DrfBaseSerializer],
+            "Apps" => &[Self::DjangoApps],
             "Aggregate" => &[Self::DjangoAggregate],
             "FactoryMetaClass" => &[Self::FactoryMetaClass],
             "KW_ONLY" => &[Self::KwOnly],
@@ -2121,6 +2157,9 @@ impl KnownClass {
             | Self::DjangoLazySettings
             | Self::DjangoBaseManager
             | Self::DjangoQuerySet
+            | Self::DjangoBaseForm
+            | Self::DrfBaseSerializer
+            | Self::DjangoApps
             | Self::DjangoAggregate
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
