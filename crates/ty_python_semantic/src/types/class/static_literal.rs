@@ -159,6 +159,17 @@ impl<'db> FrozenDataclassDispatch<'db> {
     }
 }
 
+/// The types that a lookup of a class body's own member gives that member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MemberTypes {
+    /// The types that the members have at runtime. A member of a Django model, or `create()` and
+    /// `update()` of one of Django's managers, can have a more precise type than its declaration
+    /// (see `django::refined_class_member`).
+    Refined,
+    /// The types of the members' declarations, as the class body writes them.
+    Declared,
+}
+
 /// A method synthesized for a frozen dataclass.
 #[derive(Clone, Copy)]
 enum FrozenDataclassMethod {
@@ -1723,6 +1734,27 @@ impl<'db> StaticClassLiteral<'db> {
         specialization: Option<Specialization<'db>>,
         name: &str,
     ) -> Member<'db> {
+        self.own_class_member_impl(
+            db,
+            env,
+            inherited_generic_context,
+            specialization,
+            name,
+            MemberTypes::Refined,
+        )
+    }
+
+    /// Returns the class member named `name` like [`StaticClassLiteral::own_class_member`], with
+    /// the types that `member_types` selects.
+    pub(super) fn own_class_member_impl(
+        self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+        inherited_generic_context: Option<GenericContext<'db>>,
+        specialization: Option<Specialization<'db>>,
+        name: &str,
+        member_types: MemberTypes,
+    ) -> Member<'db> {
         fn into_dunder_paramspec_callable<'d>(
             db: &'d dyn Db,
             env: &ProgramEnvironment<'d>,
@@ -1829,10 +1861,13 @@ impl<'db> StaticClassLiteral<'db> {
 
         // A member of a Django model's class body can have a more precise type than its
         // definition, or not exist at all: a renamed field exists only under its new name.
-        let member = match member
-            .ignore_possibly_undefined()
-            .and_then(|ty| django::refined_class_member(db, env, self, specialization, name, ty))
-        {
+        let refined = match member_types {
+            MemberTypes::Refined => member.ignore_possibly_undefined().and_then(|ty| {
+                django::refined_class_member(db, env, self, specialization, name, ty)
+            }),
+            MemberTypes::Declared => None,
+        };
+        let member = match refined {
             Some(django::RefinedMember::Type(ty)) => member.map_type(|_| ty),
             Some(django::RefinedMember::Unbound) => return Member::unbound(),
             None => member,
