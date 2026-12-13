@@ -52,7 +52,7 @@ pub(super) fn relation_target<'db>(
 /// class is a model. This finds the model of an app whose package is a top-level package with the
 /// default label. It does not find the model of a nested app such as `project.authors`, whose
 /// default label is `authors`, or of an app whose `AppConfig` sets a different label.
-fn app_model<'db>(
+pub(super) fn app_model<'db>(
     db: &'db dyn Db,
     program: Program<'db>,
     app: &str,
