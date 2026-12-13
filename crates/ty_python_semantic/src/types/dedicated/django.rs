@@ -2,6 +2,7 @@ mod constructor;
 mod definitions;
 mod exceptions;
 mod field_values;
+mod inheritance;
 mod many_to_many;
 mod relation_targets;
 
@@ -32,6 +33,7 @@ use self::exceptions::model_exception;
 use self::field_values::relation_field_type;
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
+use self::inheritance::parent_link_member;
 use self::relation_targets::Relation;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
@@ -134,17 +136,29 @@ impl<'db> Field<'db> {
                     .as_string_literal()
                     .map(|name| Name::new(name.value(db)))
             });
+        field.metadata.parent_link =
+            call.arguments
+                .find_keyword("parent_link")
+                .is_some_and(|parent_link| {
+                    definition_expression_type(db, definition, &parent_link.value)
+                        == Type::bool_literal(true)
+                });
         field
     }
 }
 
 /// Metadata extracted from a Django field's construction.
 #[derive(Debug, Clone, Default, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
+#[expect(clippy::struct_excessive_bools)]
 struct FieldMetadata {
     primary_key: bool,
     has_choices: bool,
     null: bool,
     to_field: Option<Name>,
+    /// Whether the field is declared with `parent_link=True`. Such a `OneToOneField` links the
+    /// model to a parent in multi-table inheritance, instead of the link that Django would add
+    /// (see [`inheritance::parent_link_member`]).
+    parent_link: bool,
 }
 
 /// All fields defined on this Django model (not including base class fields).
@@ -591,6 +605,11 @@ pub(in crate::types) fn synthesized_member<'db>(
         && let Some(field) = relation_field_type(db, env, model(), field, field_ty)
     {
         return Some(field);
+    }
+    // The link to a concrete parent in multi-table inheritance. `<parent>_ptr_id` belongs to this
+    // link, not to a field of the class body, so it is looked up before `<field>_id`.
+    if let Some(link) = parent_link_member(db, env, class, specialization, name) {
+        return Some(link);
     }
     // Like the field itself, the `<field>_id` attribute of a copied field belongs to this model,
     // which its target is resolved for.
