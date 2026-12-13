@@ -138,6 +138,10 @@ pub(super) struct Relation<'db> {
     kind: Kind,
     /// The type of the target argument. [`relation_target`] resolves it to a model.
     pub(super) to: Type<'db>,
+    /// The type of the `through` argument of a many-to-many field, which names the model of the
+    /// intermediate table, like `to` names the target. Without it, Django creates that model. It is
+    /// always `None` for a foreign key or a one-to-one field.
+    pub(super) through: Option<Type<'db>>,
 }
 
 impl<'db> Relation<'db> {
@@ -171,6 +175,20 @@ impl<'db> Relation<'db> {
             })?;
         let to =
             definition_expression_type(db, field, call.arguments.find_argument_value("to", 0)?);
-        Some(Self { kind, to })
+        // Only a many-to-many field names an intermediate model. The sixth positional argument of
+        // a foreign key is `parent_link`.
+        let through = match kind {
+            Kind::ManyToMany => call
+                .arguments
+                .find_argument_value("through", 5)
+                .map(|value| definition_expression_type(db, field, value)),
+            Kind::ForeignKey | Kind::OneToOne => None,
+        };
+        Some(Self { kind, to, through })
+    }
+
+    /// Returns whether the relation is a many-to-many relation.
+    pub(super) fn is_many_to_many(&self) -> bool {
+        self.kind == Kind::ManyToMany
     }
 }
