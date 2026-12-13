@@ -279,6 +279,10 @@ pub enum KnownModule {
     // Third-party modules
     Attr,
     Attrs,
+    #[strum(serialize = "django.conf")]
+    DjangoConf,
+    #[strum(serialize = "django.contrib.auth.models")]
+    DjangoContribAuthModels,
     #[strum(serialize = "django.db.models.base")]
     DjangoDbModelsBase,
     #[strum(serialize = "django.db.models.fields")]
@@ -361,6 +365,8 @@ impl KnownModule {
             Self::Struct => "struct",
             Self::Attr => "attr",
             Self::Attrs => "attrs",
+            Self::DjangoConf => "django.conf",
+            Self::DjangoContribAuthModels => "django.contrib.auth.models",
             Self::DjangoDbModelsBase => "django.db.models.base",
             Self::DjangoDbModelsFields => "django.db.models.fields",
             Self::DjangoDbModelsFieldsRelated => "django.db.models.fields.related",
@@ -407,6 +413,8 @@ impl KnownModule {
         match self {
             Self::Attr
             | Self::Attrs
+            | Self::DjangoConf
+            | Self::DjangoContribAuthModels
             | Self::DjangoDbModelsBase
             | Self::DjangoDbModelsFields
             | Self::DjangoDbModelsFieldsRelated

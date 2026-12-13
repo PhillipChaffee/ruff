@@ -11,6 +11,7 @@ use crate::types::{ClassBase, ClassType, StaticClassLiteral, Type, definition_ex
 
 use super::definitions::is_abstract_django_model;
 use super::model_metadata;
+use super::user_model::user_model_reference;
 
 /// Returns the model that a relation field of the model `source` refers to, given `to`, the type of
 /// the field's target argument, or `None` if `to` does not refer to a model.
@@ -142,6 +143,7 @@ enum Kind {
 pub(super) struct Relation<'db> {
     kind: Kind,
     /// The type of the target argument. [`relation_target`] resolves it to a model.
+    /// For `settings.AUTH_USER_MODEL`, it is the user model class, if we know the user model.
     pub(super) to: Type<'db>,
     /// The `related_name` argument, if it is a string literal. It names the reverse accessor on
     /// the target model. As in Django, a name that ends with `+` is kept: it means that the
@@ -185,8 +187,11 @@ impl<'db> Relation<'db> {
                     .is_known(db, KnownModule::DjangoDbModelsFieldsRelated)
                     .then_some(kind)
             })?;
-        let to =
-            definition_expression_type(db, field, call.arguments.find_argument_value("to", 0)?);
+        let to_argument = call.arguments.find_argument_value("to", 0)?;
+        // django-stubs gives `settings.AUTH_USER_MODEL` the type `Any`, so the user model that it
+        // names comes from the project's settings.
+        let to = user_model_reference(db, field, to_argument)
+            .unwrap_or_else(|| definition_expression_type(db, field, to_argument));
         let related_name = call
             .arguments
             .find_keyword("related_name")

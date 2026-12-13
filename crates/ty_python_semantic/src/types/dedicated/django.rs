@@ -6,6 +6,8 @@ mod inheritance;
 mod managers;
 mod many_to_many;
 mod relation_targets;
+mod settings;
+mod user_model;
 
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
@@ -37,6 +39,7 @@ use self::inheritance::parent_link_member;
 pub(in crate::types) use self::managers::{from_queryset_return_type, is_copied_member};
 use self::managers::{inherited_manager, manager_queryset_method};
 use self::relation_targets::Relation;
+pub(in crate::types) use self::user_model::type_alias_override;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
 pub(in crate::types) fn is_model_form<'db>(
