@@ -7,6 +7,7 @@ mod integrations;
 mod lookups;
 mod managers;
 mod many_to_many;
+mod narrowing;
 mod queryset;
 mod relation_targets;
 mod settings;
@@ -43,6 +44,7 @@ use self::inheritance::parent_link_member;
 pub(in crate::types) use self::integrations::{get_model_return_type, is_drf_serializer};
 pub(in crate::types) use self::managers::{from_queryset_return_type, is_copied_member};
 use self::managers::{inherited_manager, manager_queryset_method};
+pub(in crate::types) use self::narrowing::is_nullable_foreign_key_id;
 pub(in crate::types) use self::queryset::{
     constructed_instance_type, method_return_type, report_queryset_call, type_alias_value_override,
 };
