@@ -1191,7 +1191,11 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
         }
 
         let place_table = self.current_place_table();
-        let narrowed_places =
+        // The companion places of the check, such as `book.shelf` for
+        // `has_shelf = book.shelf_id is not None`, stay out of the alias's places. Otherwise an
+        // assignment to `c.foo` would end the narrowing of `c.foo_id` by an alias in any code.
+        // `add_alias_narrowed_places` checks the companion places at each use of the alias instead.
+        let (narrowed_places, _) =
             PossiblyNarrowedPlacesBuilder::new(self.db, place_table).expression(value);
 
         // Don't register if the target itself is one of the narrowed places (e.g. `x = x is None`),
@@ -1353,13 +1357,31 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                 NarrowingAliasPredicate {
                     expression: aliased_expression,
                     intervening_loop_headers: loop_headers.into_boxed_slice(),
+                    first_definition_after_alias: alias.first_definition_after_alias,
                 },
             );
         });
     }
 
-    /// Add narrowed places from aliased expressions to the possibly-narrowed set.
-    fn add_alias_narrowed_places(&self, expr: &ast::Expr, places: &mut PossiblyNarrowedPlaces) {
+    /// Add narrowed places from aliased expressions to the possibly-narrowed set, and their
+    /// companion places (see [`crate::place::id_attribute_companion_place`]) to `companions`.
+    ///
+    /// A companion place that was assigned after the alias is left out, because the check stored
+    /// in the alias says nothing about its new value:
+    /// ```py
+    /// has_shelf = book.shelf_id is not None
+    /// book.shelf = None
+    /// if has_shelf:
+    ///     book.shelf  # not narrowed
+    /// ```
+    fn add_alias_narrowed_places(
+        &self,
+        expr: &ast::Expr,
+        places: &mut PossiblyNarrowedPlaces,
+        companions: &mut SmallVec<[PlaceExpr; 1]>,
+    ) {
+        let place_table = self.current_place_table();
+        let use_def = self.current_use_def_map();
         Self::walk_narrowing_alias_predicate(expr, &mut |leaf| {
             let key = ExpressionNodeKey::from(leaf);
             if let Some(alias_predicate) = self.alias_predicates.get(&key) {
@@ -1367,10 +1389,19 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                     .expression
                     .node_ref(self.db)
                     .node(self.module);
-                let aliased_places =
-                    PossiblyNarrowedPlacesBuilder::new(self.db, self.current_place_table())
+                let (aliased_places, aliased_companions) =
+                    PossiblyNarrowedPlacesBuilder::new(self.db, place_table)
                         .expression(aliased_node);
                 places.extend(aliased_places);
+                // A loop header after the alias counts as an assignment too, as in
+                // `register_narrowing_alias_predicates`.
+                companions.extend(aliased_companions.into_iter().filter(|companion| {
+                    place_table.place_id(companion.into()).is_none_or(|place| {
+                        use_def
+                            .current_binding_ids(place)
+                            .all(|id| id < alias_predicate.first_definition_after_alias)
+                    })
+                }));
             }
         });
     }
@@ -2430,8 +2461,12 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
     ///
     /// This uses the closure-based approach to avoid calling Salsa queries that depend on
     /// the semantic index (which is still being built).
+    ///
+    /// The result includes the companion places of the predicate, such as `book.shelf` for a check
+    /// of `book.shelf_id` (see [`crate::place::id_attribute_companion_place`]). This adds them to
+    /// the place table, because the code may not have used them yet.
     fn compute_possibly_narrowed_places(
-        &self,
+        &mut self,
         predicate: &PredicateOrLiteral<'db>,
     ) -> PossiblyNarrowedPlaces {
         match predicate {
@@ -2442,9 +2477,17 @@ impl<'db, 'ast> SemanticIndexBuilder<'db, 'ast> {
                 match pred.node {
                     PredicateNode::Expression(expression) => {
                         let expression_node = expression.node_ref(self.db).node(self.module);
-                        let mut places = PossiblyNarrowedPlacesBuilder::new(self.db, place_table)
-                            .expression(expression_node);
-                        self.add_alias_narrowed_places(expression_node, &mut places);
+                        let (mut places, mut companions) =
+                            PossiblyNarrowedPlacesBuilder::new(self.db, place_table)
+                                .expression(expression_node);
+                        self.add_alias_narrowed_places(
+                            expression_node,
+                            &mut places,
+                            &mut companions,
+                        );
+                        for companion in companions {
+                            places.insert(self.add_place(companion));
+                        }
                         places
                     }
                     PredicateNode::Pattern(pattern) => {
