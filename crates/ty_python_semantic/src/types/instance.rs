@@ -189,6 +189,22 @@ impl<'db> Type<'db> {
         ))
     }
 
+    /// Synthesize a protocol instance type with a given set of mutable attribute members.
+    pub(super) fn protocol_with_attribute_members<'a, M>(
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+        members: M,
+    ) -> Self
+    where
+        M: IntoIterator<Item = (&'a str, Type<'db>)>,
+    {
+        Self::ProtocolInstance(ProtocolInstanceType::synthesized(
+            SynthesizedProtocolType::new(ProtocolInterface::with_attribute_members(
+                db, env, members,
+            )),
+        ))
+    }
+
     /// Synthesize a protocol instance type with a given set of methods.
     pub(super) fn protocol_with_methods<'a, M>(
         db: &'db dyn Db,
