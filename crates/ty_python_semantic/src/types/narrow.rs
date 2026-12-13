@@ -9,6 +9,7 @@ use crate::reachability::{
     type_narrowed_by_previous_patterns,
 };
 use crate::subscript::PyIndex;
+use crate::types::dedicated::django;
 use crate::types::function::KnownFunction;
 use crate::types::infer::{ExpressionInference, infer_same_file_expression_type};
 use crate::types::iteration::extract_literal_container_element_types;
@@ -32,7 +33,7 @@ use ty_python_core::ast_ids::HasScopedUseId;
 use ty_python_core::definition::{Definition, DefinitionKind};
 use ty_python_core::expression::Expression;
 use ty_python_core::frozen::FrozenMap;
-use ty_python_core::place::{PlaceExpr, PlaceTable, ScopedPlaceId};
+use ty_python_core::place::{PlaceExpr, PlaceTable, ScopedPlaceId, id_attribute_companion_place};
 use ty_python_core::predicate::{
     ClassPatternPredicateKind, MappingPatternPredicateKind, PatternPredicate, PatternPredicateKind,
     Predicate, PredicateNode, SequencePatternPredicateKind, SubjectElementPatternPredicate,
@@ -1832,8 +1833,24 @@ impl<'db, 'ast> NarrowingConstraintsBuilder<'db, 'ast> {
                     .map(|(place, constraint)| {
                         NarrowingConstraints::from_iter([(place, constraint)])
                     });
+                // A truthy ID is set. A falsy ID proves nothing: an ID of `0` can refer to a row,
+                // and an unsaved related object has the ID `None`.
+                let foreign_key_constraints = if is_positive {
+                    self.narrow_foreign_key_by_id(
+                        attribute,
+                        inference.expression_type(&*attribute.value),
+                    )
+                    .map(|(place, constraint)| {
+                        NarrowingConstraints::from_iter([(place, constraint)])
+                    })
+                } else {
+                    None
+                };
 
-                Self::merge_optional_constraints_and(constraints, nominal_constraints)
+                Self::merge_optional_constraints_and(
+                    Self::merge_optional_constraints_and(constraints, nominal_constraints),
+                    foreign_key_constraints,
+                )
             }
             ast::Expr::Subscript(subscript) => {
                 let constraints = self.evaluate_simple_expr(expression_node, is_positive);
@@ -4513,6 +4530,25 @@ impl<'db> NarrowingConstraintsBuilder<'db, '_> {
                 {
                     insert_narrowing_constraint(&mut constraints, place, constraint);
                 }
+
+                // `book.shelf_id is not None`, and the `else` branch of `book.shelf_id is None`,
+                // prove that the ID is set. The other branches prove nothing about `book.shelf`.
+                let proves_id_is_set = match operator {
+                    ast::CmpOp::IsNot => is_positive,
+                    ast::CmpOp::Is => !is_positive,
+                    _ => false,
+                };
+                if proves_id_is_set
+                    && let ast::Expr::Attribute(attribute) = expr
+                    && expression_type(other, &self.env).is_none(db)
+                    && !rebound_after(&attribute.value)
+                    && let Some((place, constraint)) = self.narrow_foreign_key_by_id(
+                        attribute,
+                        inference.expression_type(&*attribute.value),
+                    )
+                {
+                    insert_narrowing_constraint(&mut constraints, place, constraint);
+                }
             }
         }
 
@@ -5601,6 +5637,44 @@ impl<'db> NarrowingConstraintsBuilder<'db, '_> {
         let attribute_value_place_expr = PlaceExpr::try_from_expr(attribute_value_expr)?;
         let place = self.expect_place(&attribute_value_place_expr);
         Some((place, NarrowingConstraint::replacement(narrowed)))
+    }
+
+    /// Narrows the nullable Django foreign key `book.shelf` to exclude `None`, for a check that
+    /// proves that its ID attribute `book.shelf_id` is set.
+    ///
+    /// `attribute` is the ID attribute and `attribute_value_type` is the type of `book`. Returns
+    /// `None` if `attribute` is not the ID of a nullable foreign key.
+    ///
+    /// Callers must not call this for a check that proves that the ID is `None`. Such a check does
+    /// not prove that `book.shelf` is `None`: assigning an unsaved object to `book.shelf` stores the
+    /// object's `pk`, which is `None`, as the ID, and reading `book.shelf` returns that object:
+    /// ```py
+    /// book.shelf = Shelf()
+    /// book.shelf_id  # None
+    /// book.shelf  # the unsaved `Shelf`
+    /// ```
+    fn narrow_foreign_key_by_id(
+        &self,
+        attribute: &ast::ExprAttribute,
+        attribute_value_type: Type<'db>,
+    ) -> Option<(ScopedPlaceId, NarrowingConstraint<'db>)> {
+        let db = self.db;
+        // This checks the attribute name first, so it returns without looking at types for an
+        // attribute that cannot be an ID.
+        if !django::is_nullable_foreign_key_id(
+            db,
+            &self.env,
+            attribute_value_type,
+            attribute.attr.id(),
+        ) {
+            return None;
+        }
+        // The semantic index registers this place as possibly narrowed by a check of
+        // `book.shelf_id`.
+        let foreign_key = id_attribute_companion_place(attribute)?;
+        let place = self.places().place_id(&foreign_key)?;
+        let not_none = Type::none(db, &self.env).negate(db, &self.env);
+        Some((place, NarrowingConstraint::intersection(not_none)))
     }
 }
 

@@ -1,5 +1,6 @@
 mod definitions;
 mod field_values;
+mod narrowing;
 
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
@@ -23,6 +24,7 @@ use crate::{Db, ProgramEnvironment};
 
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
+pub(in crate::types) use self::narrowing::is_nullable_foreign_key_id;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
 pub(in crate::types) fn is_model_form<'db>(
