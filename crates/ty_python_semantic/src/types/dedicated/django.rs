@@ -1,4 +1,6 @@
+mod constructor;
 mod definitions;
+mod exceptions;
 mod field_values;
 mod relation_targets;
 
@@ -23,6 +25,9 @@ use crate::types::{
 };
 use crate::{Db, ProgramEnvironment};
 
+use self::constructor::init_method;
+use self::definitions::is_defined_in_django;
+use self::exceptions::model_exception;
 use self::field_values::relation_field_type;
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
@@ -344,6 +349,11 @@ fn model_metadata<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> Model
     let Some(meta) = own_meta(db, class) else {
         return ModelMetadata::default();
     };
+    // django-stubs gives a `Meta` class only to Django's own abstract models, such as
+    // `AbstractUser`, and declares its `abstract` option without a value.
+    if is_defined_in_django(db, class) {
+        return ModelMetadata { is_abstract: true };
+    }
 
     for meta_base in meta.iter_mro(db, None).filter_map(ClassBase::into_class) {
         let Some(meta_base) = meta_base.static_class_literal(db) else {
@@ -469,8 +479,17 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
-    if name.starts_with("__") || !class.is_django_model(db) {
+    if (name.starts_with("__") && name != "__init__") || !class.is_django_model(db) {
         return None;
+    }
+    if name == "__init__" {
+        return init_method(db, env, class, specialization);
+    }
+    if matches!(
+        name,
+        "DoesNotExist" | "MultipleObjectsReturned" | "NotUpdated"
+    ) {
+        return model_exception(db, env, class, name);
     }
     let model = || class.apply_optional_specialization(db, specialization);
     if matches!(name, "id" | "pk") {
@@ -690,8 +709,10 @@ fn primary_key_field<'db>(
         }
     }
 
-    // Abstract models do not have an automatic primary key.
-    if model_metadata(db, class).is_abstract {
+    // Abstract models do not have an automatic primary key. django-stubs uses Django's own abstract
+    // models in place of the concrete model of a project, such as `AbstractBaseUser` for the type
+    // of `request.user`, so these keep the automatic primary key of that model.
+    if model_metadata(db, class).is_abstract && !is_defined_in_django(db, class) {
         return None;
     }
 
