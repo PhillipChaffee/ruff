@@ -1,4 +1,6 @@
+mod constructor;
 mod definitions;
+mod exceptions;
 mod field_values;
 mod relation_targets;
 
@@ -23,6 +25,8 @@ use crate::types::{
 };
 use crate::{Db, ProgramEnvironment};
 
+use self::constructor::init_method;
+use self::exceptions::model_exception;
 use self::field_values::relation_field_type;
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
@@ -469,8 +473,17 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
-    if name.starts_with("__") || !class.is_django_model(db) {
+    if (name.starts_with("__") && name != "__init__") || !class.is_django_model(db) {
         return None;
+    }
+    if name == "__init__" {
+        return init_method(db, env, class, specialization);
+    }
+    if matches!(
+        name,
+        "DoesNotExist" | "MultipleObjectsReturned" | "NotUpdated"
+    ) {
+        return model_exception(db, env, class, name);
     }
     let model = || class.apply_optional_specialization(db, specialization);
     if matches!(name, "id" | "pk") {
