@@ -210,8 +210,8 @@ Book(title="Dune", tags=[])  # error: [invalid-argument-type]
 
 ## Creating a related object
 
-`create()` of the manager creates an instance of the related model. It also takes the
-`through_defaults` of the intermediate model:
+`create()` of the manager creates an instance of the related model, and takes the keywords of its
+constructor. It also takes the `through_defaults` of the intermediate model:
 
 ```py
 from django.db import models
@@ -224,6 +224,7 @@ class Album(models.Model):
 
 def _(album: Album):
     reveal_type(album.labels.create(name="Indie", through_defaults={}))  # revealed: Label
+    album.labels.create(nme="Indie")  # error: [invalid-argument-type]
 ```
 
 ## Field of an abstract model
