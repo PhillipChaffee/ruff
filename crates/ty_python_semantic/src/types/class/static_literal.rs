@@ -1827,6 +1827,17 @@ impl<'db> StaticClassLiteral<'db> {
             }
         });
 
+        // A member of a Django model's class body can have a more precise type than its
+        // definition, or not exist at all: a renamed field exists only under its new name.
+        let member = match member
+            .ignore_possibly_undefined()
+            .and_then(|ty| django::refined_class_member(db, env, self, specialization, name, ty))
+        {
+            Some(django::RefinedMember::Type(ty)) => member.map_type(|_| ty),
+            Some(django::RefinedMember::Unbound) => return Member::unbound(),
+            None => member,
+        };
+
         if namespace.may_have_slot_descriptors && self.has_own_slot_descriptor(db, name) {
             return Member::definitely_declared(self.own_slot_descriptor(
                 db,

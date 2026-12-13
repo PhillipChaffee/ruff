@@ -1,3 +1,6 @@
+mod definitions;
+mod field_values;
+
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
 use ruff_python_stdlib::identifiers::is_identifier;
@@ -17,6 +20,9 @@ use crate::types::{
     Specialization, StaticClassLiteral, Type, UnionType, binding_type, definition_expression_type,
 };
 use crate::{Db, ProgramEnvironment};
+
+use self::field_values::renamed_field;
+pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
 pub(in crate::types) fn is_model_form<'db>(
@@ -40,6 +46,9 @@ pub(in crate::types) fn is_model_form<'db>(
 #[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 struct Field<'db> {
     name: Name,
+    /// The name that the field is assigned to in the class body. It differs from `name` when the
+    /// `name` argument renames the field.
+    symbol: Name,
     ty: Type<'db>,
     metadata: FieldMetadata,
 }
@@ -58,6 +67,7 @@ impl<'db> Field<'db> {
         definition: Definition<'db>,
     ) -> Self {
         let mut field = Field {
+            symbol: name.clone(),
             name,
             ty,
             metadata: FieldMetadata::default(),
@@ -330,6 +340,9 @@ pub(in crate::types) fn synthesized_member<'db>(
         && field.has_date_navigation_methods(db, env)
     {
         return Some(date_navigation_method(db, env, model()));
+    }
+    if let Some(field) = renamed_field(db, class, specialization, name) {
+        return Some(field);
     }
 
     let field = find_field(name.strip_suffix("_id")?)?;

@@ -118,13 +118,10 @@ class Article(models.Model):
 
 article = Article(view_count=1)
 
-# TODO: Should not be an error, and the type should be `int`.
-# error: [missing-attribute]
-reveal_type(article.view_count)  # revealed: Unknown
+reveal_type(article.view_count)  # revealed: int
 
 # The original field name is not available as an attribute.
-# TODO: Should be an missing-attribute error.
-article.views
+article.views  # error: [missing-attribute]
 
 # This is correct:
 Article(view_count=1)
