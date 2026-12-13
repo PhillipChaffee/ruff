@@ -339,6 +339,19 @@ class Item(models.Model):
 Item(price=1, price_currency="EUR")  # ok
 ```
 
+A child in multi-table inheritance with such a field keeps the declared constructor too, and not the
+constructor of its parent:
+
+```py
+class Shop(models.Model):
+    name = models.CharField(max_length=50)
+
+class Store(Shop):
+    rent = PriceField(max_digits=10, decimal_places=2)
+
+Store(name="x", rent=1, rent_currency="EUR")  # ok
+```
+
 ## Custom metaclass
 
 A metaclass that extends Django's `ModelBase`, as django-mptt's does, can add fields to the model. A
@@ -364,8 +377,7 @@ Node(title="Root", level=0)  # ok
 ## Multi-table inheritance
 
 A child in multi-table inheritance also accepts the fields of its parent, and a `<parent>_ptr`
-keyword for the parent's row. We do not list these keywords yet, so a model with a concrete model
-base keeps the declared constructor:
+keyword for the parent's row:
 
 ```py
 from django.db import models
@@ -378,6 +390,94 @@ class Restaurant(Place):
 
 def _(place: Place):
     Restaurant(place_ptr=place, name="x")  # ok
+    Restaurant(nme="x")  # error: [unknown-argument]
+```
+
+## Parent links
+
+A model has a `<parent>_ptr` keyword and a `<parent>_ptr_id` keyword for each concrete parent, and
+none for an abstract one. Both accept `None`, the value of a child that has not been saved:
+
+```py
+from django.db import models
+
+class Book(models.Model):
+    title = models.CharField(max_length=200)
+
+class Timestamped(models.Model):
+    created = models.DateTimeField()
+
+    class Meta:
+        abstract = True
+
+class Ebook(Book, Timestamped):
+    size = models.IntegerField()
+
+def _(book: Book):
+    Ebook(title="Dune", created="2024-01-01", size=1, book_ptr=book)  # ok
+    Ebook(book_ptr_id=book.pk)  # ok
+    Ebook(book_ptr=None, book_ptr_id=None)  # ok
+
+    Ebook(book_ptr="Dune")  # error: [invalid-argument-type]
+    Ebook(timestamped_ptr=book)  # error: [unknown-argument]
+```
+
+## Explicit parent link
+
+A `OneToOneField` declared with `parent_link=True` is the keyword for the parent's row, instead of
+`<parent>_ptr`:
+
+```py
+from django.db import models
+
+class Book(models.Model):
+    title = models.CharField(max_length=200)
+
+class Ebook(Book):
+    book = models.OneToOneField(Book, on_delete=models.CASCADE, parent_link=True, primary_key=True)
+
+def _(book: Book):
+    Ebook(book=book, title="Dune")  # ok
+    Ebook(book_ptr=book)  # error: [unknown-argument]
+```
+
+The child still has the parent's automatic primary key, `id`, as a keyword:
+
+```py
+Ebook(id=1, title="Dune")  # ok
+```
+
+A relation to the parent that is not a parent link leaves the `<parent>_ptr` keyword in place:
+
+```py
+class Sequel(Book):
+    prequel = models.OneToOneField(Book, on_delete=models.CASCADE, related_name="next_book")
+
+def _(book: Book):
+    Sequel(book_ptr=book, prequel=book)  # ok
+```
+
+## Proxy model
+
+A proxy model accepts the keywords of its concrete model, including the concrete model's parent
+links, and has no parent link of its own:
+
+```py
+from django.db import models
+
+class Book(models.Model):
+    title = models.CharField(max_length=200)
+
+class Ebook(Book):
+    size = models.IntegerField()
+
+class EbookProxy(Ebook):
+    class Meta:
+        proxy = True
+
+def _(book: Book):
+    EbookProxy(title="Dune", size=1, book_ptr=book)  # ok
+    EbookProxy(ebook_ptr=None)  # error: [unknown-argument]
 ```
 
 ## Models of Django's own apps
@@ -393,9 +493,8 @@ Group(name="editors")  # ok
 Group(nme="editors")  # error: [unknown-argument]
 ```
 
-django-stubs also declares the `Meta.abstract` option of Django's abstract models, such as
-`AbstractUser`, without a value, so they count as concrete models. `User` and a model that inherits
-from `AbstractUser` keep the declared constructor, as a child in multi-table inheritance does:
+`User` and a model that inherits from Django's abstract `AbstractUser` accept the fields of
+`AbstractUser`. `AbstractUser` has no database table, so there is no `abstractuser_ptr` keyword:
 
 ```py
 class Member(AbstractUser):
@@ -404,8 +503,31 @@ class Member(AbstractUser):
 User(username="alice", email="alice@example.com")  # ok
 Member(username="alice", nickname="Al")  # ok
 
-# TODO: Reject the unknown keyword `usrname`.
-User(usrname="alice")
+User(usrname="alice")  # error: [unknown-argument]
+Member(abstractuser_ptr=None)  # error: [unknown-argument]
+```
+
+A user model that declares its own primary key has no `id`, because `AbstractUser` adds none:
+
+```py
+class Account(AbstractUser):
+    uuid = models.UUIDField(primary_key=True)
+
+Account(id=1)  # error: [unknown-argument]
+```
+
+Django cannot create an instance of `AbstractUser` itself. A call to a `type[AbstractUser]` creates
+an instance of a concrete subclass, such as a project's user model, which can have more fields, so
+`AbstractUser` keeps the declared constructor. So does `AbstractBaseUser`, the type of user model
+that django-stubs gives `get_user_model()`:
+
+```py
+from django.contrib.auth import get_user_model
+
+def _(user_model: type[AbstractUser]):
+    user_model(username="alice", nickname="Al")  # ok
+
+get_user_model()(username="alice")  # ok
 ```
 
 ## Abstract model
