@@ -14,6 +14,7 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
+use super::managers::ModelKeywords;
 use super::{
     Field, abstract_base_fields, field_write_type, is_field_type, model_metadata, own_model_fields,
     primary_key_field,
@@ -57,7 +58,7 @@ pub(super) fn init_method<'db>(
     let keywords = if inherits_init {
         None
     } else {
-        field_keyword_parameters(db, env, class, specialization)
+        field_keyword_parameters(db, env, class, specialization, ModelKeywords::Constructor)
     };
     let Some(keywords) = keywords else {
         return inherited_init(db, class, specialization);
@@ -124,6 +125,10 @@ fn inherited_init<'db>(
 /// key accepts less (see [`field_value_type`]), and a property accepts any value. Every parameter
 /// is optional, because Django gives an omitted field its default value.
 ///
+/// `QuerySet.update()` takes the same names, and `kind` selects whose keywords these are. With
+/// [`ModelKeywords::Fields`], for `update()`, a foreign key accepts what an assignment accepts,
+/// including a query expression, because `update()` writes the column directly.
+///
 /// We cannot see every name, and return `None`, for a model that:
 /// - has a base class of unknown type, which can add fields and properties;
 /// - has a metaclass other than Django's `ModelBase`, which can add fields, as django-mptt's does;
@@ -142,6 +147,7 @@ pub(super) fn field_keyword_parameters<'db>(
     env: &ProgramEnvironment<'db>,
     class: StaticClassLiteral<'db>,
     specialization: Option<Specialization<'db>>,
+    kind: ModelKeywords,
 ) -> Option<Box<[Parameter<'db>]>> {
     let model_base = known_module_symbol(db, env, KnownModule::DjangoDbModelsBase, "ModelBase")
         .place
@@ -195,7 +201,7 @@ pub(super) fn field_keyword_parameters<'db>(
         // The attribute has the field's resolved type, such as the target of a foreign key that
         // is named by a string.
         let ty = match attribute(&field.name) {
-            Some(field_attribute) if is_foreign_key => {
+            Some(field_attribute) if is_foreign_key && kind == ModelKeywords::Constructor => {
                 field_value_type(db, env, field_attribute).unwrap_or_else(Type::any)
             }
             Some(field_attribute) => write_type(field_attribute),

@@ -2,7 +2,8 @@
 
 django-stubs declares the value types of Django's own field classes. A field class outside Django
 can change them by converting its values, and a field's `name` argument changes the attribute that
-holds its value.
+holds its value. The keywords of `update()` and `create()` take the values of the fields that they
+name.
 
 ```toml
 [environment]
@@ -237,4 +238,73 @@ class Counters:
 
 Counters.views  # ok
 reveal_type(Counters().genres)  # revealed: ListField
+```
+
+## Query expressions in `update()` and `create()`
+
+`update()` and `aupdate()` set the fields in the database, so their keywords accept the same values
+as an assignment to the field, including query expressions:
+
+```py
+from django.db import models
+
+class Book(models.Model):
+    title = models.CharField(max_length=200)
+    pages = models.IntegerField()
+
+def _():
+    Book.objects.update(title=models.F("title"), pages=models.F("pages") + 1)  # ok
+    Book.objects.filter(pages=0).update(title=models.Value("Untitled"))  # ok
+    Book.objects.update(title=None)  # error: [invalid-argument-type]
+
+async def _():
+    await Book.objects.aupdate(pages=models.F("pages") + 1)  # ok
+```
+
+`create()` stores the values on a new instance, as the constructor does, and Django resolves an
+expression when it inserts the row:
+
+```py
+def _():
+    Book.objects.create(title=models.Value("Dune"), pages=412)  # ok
+```
+
+## Foreign key in `update()` and `create()`
+
+`create()` passes a foreign key to the constructor, which assigns it through Django's relation
+descriptor and raises a `ValueError` for a query expression. `update()` writes the column directly,
+so it accepts an expression for the foreign key and for its `<field>_id`:
+
+```py
+from django.db import models
+
+class Author(models.Model):
+    name = models.CharField(max_length=100)
+
+class Novel(models.Model):
+    author = models.ForeignKey(Author, on_delete=models.CASCADE)
+
+def _():
+    Novel.objects.create(author=models.Value(1))  # error: [invalid-argument-type]
+    Novel.objects.update(author=models.F("author"))  # ok
+    Novel.objects.update(author_id=models.F("author_id"))  # ok
+```
+
+## Annotated field in `update()`
+
+An annotation that the field matches, but that narrows its types, decides the values that `update()`
+accepts:
+
+```py
+from typing import Any
+
+from django.db import models
+
+def char_field() -> models.CharField[Any, Any]:
+    return models.CharField(max_length=5)
+
+class Leaflet(models.Model):
+    title: "models.CharField[str, str]" = char_field()
+
+Leaflet.objects.update(title=1)  # error: [invalid-argument-type]
 ```

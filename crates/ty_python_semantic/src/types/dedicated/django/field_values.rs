@@ -9,11 +9,11 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
+use super::managers::{ModelKeywords, bound_manager, model_keywords_method};
 use super::relation_targets::{concrete_model, relation_target};
 use super::{Field, is_field_type, model_metadata, own_model_fields};
 
-/// A member of a model's class body as Django creates it, when that differs from the member's
-/// definition.
+/// A member of a class body as Django creates it, when that differs from the member's definition.
 pub(in crate::types) enum RefinedMember<'db> {
     /// The member has this type instead of the type of its definition.
     Type(Type<'db>),
@@ -23,6 +23,10 @@ pub(in crate::types) enum RefinedMember<'db> {
 
 /// Returns how Django creates the member `name` of the class `class`, specialized with
 /// `specialization`, whose type in the class body is `ty`, or `None` if the member keeps that type.
+///
+/// Besides the fields of a model, this covers the members whose types depend on a model, which the
+/// `managers` module works out: the managers that a model declares, and `create()` and `update()`
+/// of Django's managers and `QuerySet`s.
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -31,6 +35,13 @@ pub(in crate::types) fn refined_class_member<'db>(
     name: &str,
     ty: Type<'db>,
 ) -> Option<RefinedMember<'db>> {
+    // `create()` and `update()` of a manager or a `QuerySet` take the keywords of its model. These
+    // classes are not models.
+    if let Some(keywords) = ModelKeywords::of_method(name)
+        && let Some(method) = model_keywords_method(db, env, class, specialization, ty, keywords)
+    {
+        return Some(RefinedMember::Type(method));
+    }
     // Django adds fields only to model classes. In any other class, a field is an ordinary class
     // attribute.
     if !class.is_django_model(db) {
@@ -52,6 +63,10 @@ pub(in crate::types) fn refined_class_member<'db>(
     }
     if let Some(ty) = converted_field_type(db, env, ty) {
         return Some(RefinedMember::Type(ty));
+    }
+    // Django binds a manager that the class body declares to the model.
+    if let Some(manager) = bound_manager(db, env, class, ty) {
+        return Some(RefinedMember::Type(manager));
     }
     // A relation field reads as its target, also where the stubs cannot infer the target (see
     // `relation_field_type`).
