@@ -191,4 +191,9 @@ impl<'db> Relation<'db> {
     pub(super) fn is_many_to_many(&self) -> bool {
         self.kind == Kind::ManyToMany
     }
+
+    /// Returns whether the relation is a one-to-one relation, which a `OneToOneField` creates.
+    pub(super) fn is_one_to_one(&self) -> bool {
+        self.kind == Kind::OneToOne
+    }
 }

@@ -14,6 +14,7 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
+use super::inheritance::parent_link_names;
 use super::{
     Field, abstract_base_fields, field_write_type, is_field_type, model_metadata, own_model_fields,
     primary_key_field,
@@ -84,15 +85,17 @@ pub(super) fn init_method<'db>(
 /// unknown type are skipped.
 ///
 /// This is the method that Python finds. The member lookup would instead stop at the `__init__`
-/// that we synthesize for a concrete model base, which lists the keywords of that base:
+/// that we synthesize for a concrete model base, which lists only the keywords of that base. Here,
+/// a library's `PriceField` adds a `rent_currency` field to `Store`, so we cannot list the keywords
+/// of `Store`, and the `__init__` of `Shop` would reject `rent_currency`:
 /// ```py
-/// class Place(models.Model):
+/// class Shop(models.Model):
 ///     name = models.CharField(max_length=50)
 ///
-/// class Restaurant(Place):
-///     serves_pizza = models.BooleanField()
+/// class Store(Shop):
+///     rent = PriceField(max_digits=10, decimal_places=2)
 ///
-/// Restaurant(place_ptr=place, serves_pizza=True)  # Django accepts both keywords.
+/// Store(name="x", rent_currency="EUR")  # Django accepts both keywords.
 /// ```
 fn inherited_init<'db>(
     db: &'db dyn Db,
@@ -116,8 +119,13 @@ fn inherited_init<'db>(
 /// The names are:
 /// - each field other than a many-to-many field, under the name that its `name` argument gives
 ///   it, including the fields that the model inherits from abstract models;
+/// - the same fields of each concrete model that the model inherits from, as a child in
+///   multi-table inheritance or a proxy model does;
+/// - `<parent>_ptr` and `<parent>_ptr_id` for each link to a concrete parent in multi-table
+///   inheritance (see [`parent_link_names`]);
 /// - `<field>_id` for each foreign key;
-/// - `pk`, and `id` for an automatic primary key;
+/// - `pk`, and `id` if the model or a concrete model that it inherits from has an automatic
+///   primary key;
 /// - each property of the model and of its base classes.
 ///
 /// A parameter has the type of the values that an assignment to the attribute accepts. A foreign
@@ -131,9 +139,6 @@ fn inherited_init<'db>(
 ///   concrete subclass, which can have more fields. django-stubs also uses Django's own abstract
 ///   models in place of a project's model, such as `AbstractBaseUser` for the class that
 ///   `get_user_model()` returns;
-/// - has a concrete model as a base class, as a child in multi-table inheritance or a proxy model
-///   does: Django also accepts the fields of that model, and a child's `<parent>_ptr` link to the
-///   parent's row, which this function does not list;
 /// - has a field whose class is not one of Django's own and overrides `contribute_to_class()`,
 ///   which can add more fields, as django-money's `MoneyField` adds a currency field.
 fn field_keyword_parameters<'db>(
@@ -150,15 +155,23 @@ fn field_keyword_parameters<'db>(
     }
 
     let mut properties: Vec<Name> = Vec::new();
+    // `class` itself and each concrete model that it inherits from. Django accepts the fields of
+    // all of them.
+    let mut models: Vec<StaticClassLiteral<'db>> = Vec::new();
+    let mut parent_links: Vec<Name> = Vec::new();
     for base in class.iter_mro(db, specialization) {
         let base = match base {
             ClassBase::Class(base) => base.static_class_literal(db)?,
             ClassBase::Generic | ClassBase::Protocol | ClassBase::TypedDict(_) => continue,
             ClassBase::Any | ClassBase::Dynamic(_) | ClassBase::Divergent(_) => return None,
         };
-        // A concrete model base adds keywords that we do not list.
-        if base != class && base.is_django_model(db) && !model_metadata(db, base).is_abstract {
-            return None;
+        if base.is_django_model(db) {
+            if !model_metadata(db, base).is_abstract {
+                models.push(base);
+            }
+            // A model has the parent links of each model that it inherits from, including those
+            // of an abstract model, which Django copies into the model.
+            parent_links.extend(parent_link_names(db, base));
         }
         // Django's `_meta._property_names` includes the properties of every class in the MRO,
         // also of those that are not models. Those of `object`, such as `__class__`, are not
@@ -185,7 +198,7 @@ fn field_keyword_parameters<'db>(
     };
 
     let mut keywords: Vec<(Name, Type<'db>)> = Vec::new();
-    for field in model_fields(db, class) {
+    for field in models.iter().flat_map(|&model| model_fields(db, model)) {
         if adds_fields(db, env, field) {
             return None;
         }
@@ -213,8 +226,23 @@ fn field_keyword_parameters<'db>(
             keywords.push((id, ty));
         }
     }
+    for name in parent_links {
+        let ty = attribute(&name).map_or_else(Type::any, write_type);
+        keywords.push((name, ty));
+    }
 
-    if primary_key_field(db, env, class, specialization, "id").is_some() {
+    // A child in multi-table inheritance that declares its own primary key still has the
+    // automatic `id` of its parent:
+    // ```py
+    // class Ebook(Book):
+    //     book = models.OneToOneField(Book, models.CASCADE, parent_link=True, primary_key=True)
+    //
+    // Ebook(id=1)  # Django accepts `id`, the primary key of `Book`.
+    // ```
+    let has_automatic_id = models
+        .iter()
+        .any(|&model| primary_key_field(db, env, model, None, "id").is_some());
+    if has_automatic_id {
         let ty = attribute("id").map_or_else(Type::any, write_type);
         keywords.push((Name::new_static("id"), ty));
     }
