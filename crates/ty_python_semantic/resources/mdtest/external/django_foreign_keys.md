@@ -148,7 +148,8 @@ def _(review: Review):
 ## Target that is not a string literal
 
 A target that is neither a class nor a string literal, such as the `AUTH_USER_MODEL` setting, keeps
-the type that django-stubs gives it:
+the type that django-stubs gives it when we do not know the user model. Here the project has no
+settings module that we can find (see `django_user_model.md`):
 
 ```py
 from django.conf import settings
