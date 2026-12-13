@@ -9,6 +9,7 @@ use crate::Db;
 use crate::place::explicit_global_symbol;
 use crate::types::{ClassBase, ClassType, StaticClassLiteral, Type, definition_expression_type};
 
+use super::definitions::is_abstract_django_model;
 use super::model_metadata;
 
 /// Returns the model that a relation field of the model `source` refers to, given `to`, the type of
@@ -102,13 +103,17 @@ fn module_class<'db>(
 /// This does not check whether `model` itself is abstract. An abstract model has no table, and
 /// Django rejects a relation to one. For an abstract model, this returns the nearest concrete model
 /// in its MRO, if there is one.
+///
+/// Django's own abstract models, such as `AbstractUser`, are not concrete models either, although
+/// `model_metadata` counts them as concrete (see [`is_abstract_django_model`]).
 pub(super) fn concrete_model<'db>(
     db: &'db dyn Db,
     model: ClassType<'db>,
 ) -> Option<ClassType<'db>> {
     let metadata = |class: ClassType<'db>| {
         let class = class.static_class_literal(db)?;
-        class.is_django_model(db).then(|| model_metadata(db, class))
+        (class.is_django_model(db) && !is_abstract_django_model(db, class))
+            .then(|| model_metadata(db, class))
     };
     // Besides other proxy models, a proxy model can inherit from abstract models without fields and
     // from classes that are not models, before its concrete model.
@@ -190,5 +195,10 @@ impl<'db> Relation<'db> {
             to,
             related_name,
         })
+    }
+
+    /// Returns whether the relation is a one-to-one relation, which a `OneToOneField` creates.
+    pub(super) fn is_one_to_one(&self) -> bool {
+        self.kind == Kind::OneToOne
     }
 }
