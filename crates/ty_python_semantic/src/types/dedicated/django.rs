@@ -3,6 +3,7 @@ mod definitions;
 mod exceptions;
 mod field_values;
 mod inheritance;
+mod managers;
 mod many_to_many;
 mod relation_targets;
 
@@ -33,6 +34,8 @@ use self::field_values::relation_field_type;
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
 use self::inheritance::parent_link_member;
+pub(in crate::types) use self::managers::{from_queryset_return_type, is_copied_member};
+use self::managers::{inherited_manager, manager_queryset_method};
 use self::relation_targets::Relation;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
@@ -524,7 +527,8 @@ fn is_field_type<'db>(
         .is_some_and(|class| class.is_subtype_of_class_literal(db, field_class.into()))
 }
 
-/// Provides synthesized attributes and methods for Django models.
+/// Provides synthesized attributes and methods for Django models, and the methods that a manager
+/// copies from its `QuerySet` class.
 pub(in crate::types) fn synthesized_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -532,6 +536,11 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
+    // A manager has the methods that it copies from its `QuerySet` class, which no class body of
+    // the manager declares, so the member lookup reaches `BaseManager` for them.
+    if class.is_known(db, KnownClass::DjangoBaseManager) {
+        return manager_queryset_method(db, env, specialization?, name);
+    }
     if (name.starts_with("__") && name != "__init__") || !class.is_django_model(db) {
         return None;
     }
@@ -576,6 +585,10 @@ pub(in crate::types) fn synthesized_member<'db>(
     }
     if let Some(field) = renamed_field(db, class, specialization, name) {
         return Some(field);
+    }
+    // Django binds a manager that a base class declares to this model.
+    if let Some(manager) = inherited_manager(db, env, class, name) {
+        return Some(manager);
     }
     // A field that Django copies from an abstract base is not in the model's class body, so the
     // member lookup asks for it here before it finds the field on the abstract base. Django

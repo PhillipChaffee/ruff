@@ -301,6 +301,129 @@ Custom(source="import", anything=1)  # ok
 CustomChild(source="import", anything=1)  # ok
 ```
 
+## Keywords of `create()`
+
+`create()` and `acreate()` pass their keywords to the constructor, so they are checked in the same
+way:
+
+```py
+from typing import Any
+
+from django.db import models
+
+class Author(models.Model):
+    name = models.CharField(max_length=100)
+
+class Book(models.Model):
+    title = models.CharField(max_length=200)
+    author = models.ForeignKey(Author, on_delete=models.CASCADE)
+
+def _(author: Author):
+    reveal_type(Book.objects.create(title="Dune", author=author))  # revealed: Book
+    Book.objects.create(titel="Dune")  # error: [unknown-argument]
+    Book.objects.create(author="Frank Herbert")  # error: [invalid-argument-type]
+
+async def _():
+    await Book.objects.acreate(titel="Dune")  # error: [unknown-argument]
+```
+
+So does `create()` on a `QuerySet`:
+
+```py
+def _():
+    Book.objects.filter(title="Dune").create(titel="Dune")  # error: [unknown-argument]
+```
+
+A model that defines `__init__` takes the keywords of that method:
+
+```py
+class Custom(models.Model):
+    title = models.CharField(max_length=200)
+
+    def __init__(self, *args: Any, source: str = "", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+Custom.objects.create(source="import", anything=1)  # ok
+```
+
+`create()` passes no positional arguments, so a parameter of `__init__` that takes a positional
+argument is a keyword of `create()`, and `*args` is left out:
+
+```py
+class Imported(models.Model):
+    def __init__(self, source: str = "", *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+Imported.objects.create(source="import")  # ok
+Imported.objects.create("import")  # error: [too-many-positional-arguments]
+Book.objects.create("Dune")  # error: [too-many-positional-arguments]
+```
+
+A keyword that the declared method already takes keeps its declared type, as it does in Django, even
+if the model has a field of that name. For example, `create()` of the manager of a many-to-many
+relation takes `through_defaults`:
+
+```py
+from django.db.models.fields.related_descriptors import ManyRelatedManager
+
+class Tag(models.Model):
+    through_defaults = models.CharField(max_length=50)
+
+def _(tags: ManyRelatedManager[Tag, Any]):
+    tags.create(through_defaults={"weight": 1})  # ok
+    tags.create(through_defaults="featured")  # error: [invalid-argument-type]
+    # revealed: (*, through_defaults: Mapping[str, Any] | None = ..., id: int | str | None | Combinable = ..., pk: int | str | None | Combinable = ...) -> Tag
+    reveal_type(tags.create)
+```
+
+## Keywords of `update()`
+
+`update()` and `aupdate()` do not call the constructor. They take the fields of a model that defines
+`__init__`, not the parameters of that method:
+
+```py
+from typing import Any
+
+from django.db import models
+
+class Custom(models.Model):
+    title = models.CharField(max_length=200)
+
+    def __init__(self, *args: Any, source: str = "", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+Custom.objects.update(title="Dune")  # ok
+Custom.objects.update(source="import")  # error: [unknown-argument]
+
+async def _():
+    await Custom.objects.aupdate(source="import")  # error: [unknown-argument]
+```
+
+The same holds for a model that inherits `__init__` from a concrete model:
+
+```py
+class CustomChild(Custom):
+    pass
+
+CustomChild.objects.update(title="Dune")  # ok
+CustomChild.objects.update(source="import")  # error: [unknown-argument]
+```
+
+## Keywords of a `QuerySet` of any model
+
+A manager or a `QuerySet` whose type does not name a concrete model, such as `QuerySet[Model]` in a
+function that takes a queryset of any model, keeps the declared keywords, which accept anything:
+
+```py
+from django.db import models
+
+def _(queryset: models.QuerySet[models.Model], manager: models.Manager[models.Model]):
+    queryset.create(title="Dune")  # ok
+    queryset.update(title="Dune")  # ok
+    manager.create(title="Dune")  # ok
+    manager.update(title="Dune")  # ok
+```
+
 ## Base class of unknown type
 
 A base class whose type we do not know can add fields and properties, so a model with such a base
@@ -317,6 +440,18 @@ class Tracked(mixin(), models.Model):
     title = models.CharField(max_length=200)
 
 Tracked(tracked_at="2024-01-01")  # ok
+```
+
+So do `create()` and `update()` of a manager that such a model declares:
+
+```py
+class Logged(mixin(), models.Model):
+    title = models.CharField(max_length=200)
+
+    objects = models.Manager()
+
+Logged.objects.create(logged_at="2024-01-01")  # ok
+Logged.objects.update(logged_at="2024-01-01")  # ok
 ```
 
 ## Field added by a library
