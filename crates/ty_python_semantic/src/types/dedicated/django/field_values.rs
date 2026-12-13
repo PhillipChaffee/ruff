@@ -1,6 +1,6 @@
 //! The value types of model fields that the stubs of the field classes cannot declare: fields whose
 //! class converts its values, fields that the `name` argument renames, and relation fields whose
-//! target the stubs cannot infer.
+//! target the stubs cannot infer or whose target is a proxy model.
 
 use crate::types::member::class_member;
 use crate::types::{
@@ -9,7 +9,7 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
-use super::relation_targets::relation_target;
+use super::relation_targets::{concrete_model, relation_target};
 use super::{Field, is_field_type, model_metadata, own_model_fields};
 
 /// A member of a model's class body as Django creates it, when that differs from the member's
@@ -64,8 +64,8 @@ pub(in crate::types) fn refined_class_member<'db>(
 
 /// Returns the type of the relation field `field` of the model `model`, whose type according to
 /// the stubs is `ty`, with the target that the field names. Returns `None` if `field` is not a
-/// relation field, if `model` is abstract, if the stubs infer the target, or if we cannot resolve
-/// the target.
+/// relation field, if `model` is abstract, if the stubs infer a target that is not a proxy model,
+/// or if we cannot resolve the target.
 ///
 /// django-stubs infers the target of a foreign key or a one-to-one field from the type parameters of
 /// the field class, which its constructor sets from a model class. A target given as a string, or
@@ -82,6 +82,20 @@ pub(in crate::types) fn refined_class_member<'db>(
 /// For such a field, we resolve the target with [`relation_target`] and specialize the nearest
 /// generic base of the field class with it. Here, `author` has type `ForeignKey[Author, Author]`,
 /// and `editor` has type `ForeignKey[Author | None, Author | None]`.
+///
+/// A relation to a proxy model reads as the proxy model, but Django checks an assigned instance
+/// only against the concrete model of the proxy model (see [`concrete_model`]). The field accepts
+/// any instance of that model, whether the stubs infer the target or not:
+/// ```py
+/// class BookProxy(Book):
+///     class Meta:
+///         proxy = True
+///
+/// class Reader(models.Model):
+///     favourite = models.ForeignKey(BookProxy, on_delete=models.CASCADE)
+/// ```
+///
+/// Here, `favourite` has type `ForeignKey[Book, BookProxy]`.
 pub(super) fn relation_field_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -97,8 +111,6 @@ pub(super) fn relation_field_type<'db>(
         return None;
     }
 
-    // A target that the stubs infer takes precedence. A many-to-many field reads as a manager, not
-    // as `Any`, so it keeps its type here.
     let instance = Type::instance(db, env, model);
     // `Err` means that the call to `__get__` is invalid, and `Ok(None)` that the field class
     // defines no `__get__`.
@@ -110,19 +122,29 @@ pub(super) fn relation_field_type<'db>(
     let read_ty = read
         .return_type
         .filter_union(db, env, |element| !element.is_none(db));
-    if !read_ty.is_dynamic() {
+    let target = if read_ty.is_dynamic() {
+        relation_target(db, source, relation.to)?.default_specialization(db)
+    } else {
+        read_ty.nominal_class(db, env)?
+    };
+    let accepted = concrete_model(db, target).unwrap_or(target);
+    // A target that the stubs infer takes precedence, unless it is a proxy model: the stubs accept
+    // only instances of the proxy model. A many-to-many field reads as a manager, not as a model,
+    // so it keeps its type here.
+    if !read_ty.is_dynamic() && accepted == target {
         return None;
     }
 
-    let target = relation_target(db, source, relation.to)?;
-    let target = Type::instance(db, env, target.default_specialization(db));
-    let value_ty = if field.metadata.null {
-        UnionType::from_elements(db, env, [target, Type::none(db, env)])
-    } else {
-        target
+    let value_ty = |class: ClassType<'db>| {
+        let value = Type::instance(db, env, class);
+        if field.metadata.null {
+            UnionType::from_elements(db, env, [value, Type::none(db, env)])
+        } else {
+            value
+        }
     };
     let field_class = ty.nominal_class(db, env)?.static_class_literal(db)?;
-    specialized_field_type(db, env, field_class, value_ty, value_ty)
+    specialized_field_type(db, env, field_class, value_ty(accepted), value_ty(target))
 }
 
 /// Returns the type of the renamed field of the model `class` whose new attribute name is `name`,

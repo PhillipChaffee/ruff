@@ -339,19 +339,44 @@ fn field_owner<'db>(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 struct ModelMetadata {
     is_abstract: bool,
+    /// Whether the model is a proxy model, which shares the database table of its concrete model
+    /// (see [`relation_targets::concrete_model`]).
+    is_proxy: bool,
 }
 
 #[salsa::tracked(returns(copy), heap_size=ruff_memory_usage::heap_size)]
 fn model_metadata<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> ModelMetadata {
     let env = ProgramEnvironment::from_scope(class.body_scope(db));
-    // Subclasses do not inherit `abstract = True`, so only inspect this model's own Meta.
+    // Only this model's own `Meta` decides. Django removes `Meta` from every model that is not
+    // abstract, so a model without a `Meta` of its own can only inherit the `Meta` of an abstract
+    // model, whose `abstract` Django resets (see `is_abstract`). We assume that such a `Meta` does
+    // not set `proxy`.
     let Some(meta) = own_meta(db, class) else {
         return ModelMetadata::default();
     };
+    ModelMetadata {
+        is_abstract: is_abstract(db, &env, class, meta),
+        // Django reads `proxy` from the `Meta` class and its bases. Unlike `abstract` (see
+        // `is_abstract`), it never resets the option, so every base of the `Meta` class counts.
+        is_proxy: meta
+            .iter_mro(db, None)
+            .filter_map(ClassBase::into_class)
+            .map_while(|meta_base| meta_base.static_class_literal(db))
+            .find_map(|meta_base| meta_setting(db, &env, meta_base, "proxy"))
+            .unwrap_or(false),
+    }
+}
 
+/// Returns whether `meta`, the `Meta` class of the model `class`, makes the model abstract.
+fn is_abstract<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    class: StaticClassLiteral<'db>,
+    meta: StaticClassLiteral<'db>,
+) -> bool {
     for meta_base in meta.iter_mro(db, None).filter_map(ClassBase::into_class) {
         let Some(meta_base) = meta_base.static_class_literal(db) else {
-            return ModelMetadata::default();
+            return false;
         };
         // Django resets an abstract model's Meta.abstract to False during model creation.
         // A child can inherit other options from that Meta, but must set abstract=True itself.
@@ -364,28 +389,47 @@ fn model_metadata<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> Model
             && owner.is_django_model(db)
             && own_meta(db, owner) == Some(meta_base)
         {
-            return ModelMetadata::default();
+            return false;
         }
 
-        let scope = meta_base.body_scope(db);
-        let Some(symbol) = place_table(db, scope).symbol_id("abstract") else {
-            continue;
-        };
-        // The public type is widened to `bool`, so read the bindings' literal values instead.
-        let Some(abstract_flag) = place_from_bindings(
-            db,
-            &env,
-            use_def_map(db, scope).end_of_scope_symbol_bindings(symbol),
-        )
-        .place
-        .ignore_possibly_undefined() else {
-            continue;
-        };
-        return ModelMetadata {
-            is_abstract: abstract_flag == Type::bool_literal(true),
-        };
+        if let Some(is_abstract) = meta_setting(db, env, meta_base, "abstract") {
+            return is_abstract;
+        }
     }
-    ModelMetadata::default()
+    false
+}
+
+/// Returns whether the body of the `Meta` class `meta` sets the option `name` to `True`, or `None`
+/// if its body does not set `name`.
+fn meta_setting<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    meta: StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<bool> {
+    class_body_value(db, env, meta, name).map(|value| value == Type::bool_literal(true))
+}
+
+/// Returns the type of the value that the body of the class `class` assigns to `name`, such as an
+/// option of a `Meta` class, or `None` if the body does not assign `name`.
+///
+/// This is the type of the assigned value itself, not the public type of the attribute, so a
+/// literal keeps its literal type: `proxy = True` gives `Literal[True]`, not `bool`.
+fn class_body_value<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    class: StaticClassLiteral<'db>,
+    name: &str,
+) -> Option<Type<'db>> {
+    let scope = class.body_scope(db);
+    let symbol = place_table(db, scope).symbol_id(name)?;
+    place_from_bindings(
+        db,
+        env,
+        use_def_map(db, scope).end_of_scope_symbol_bindings(symbol),
+    )
+    .place
+    .ignore_possibly_undefined()
 }
 
 fn own_meta<'db>(
