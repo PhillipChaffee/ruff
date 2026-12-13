@@ -1,8 +1,9 @@
 //! The value types of model fields that the stubs of the field classes cannot declare: fields whose
 //! class converts its values, fields that the `name` argument renames, relation fields whose
 //! target the stubs cannot infer or whose target is a proxy model, and many-to-many fields (see
-//! [`many_to_many_field_type`]). It also refines the managers that a model declares, and `create()`
-//! and `update()` of Django's managers and `QuerySet`s (see the `managers` module).
+//! [`many_to_many_field_type`]). It also refines the managers that a model declares, `create()`
+//! and `update()` of Django's managers and `QuerySet`s (see the `managers` module), and the
+//! operators that combine two `QuerySet`s (see [`combining_operator_method`]).
 
 use crate::types::member::class_member;
 use crate::types::{
@@ -13,6 +14,7 @@ use crate::{Db, ProgramEnvironment};
 use super::definitions::is_defined_in_django;
 use super::managers::{ModelKeywords, bound_manager, model_keywords_method};
 use super::many_to_many::many_to_many_field_type;
+use super::queryset::combining_operator_method;
 use super::relation_targets::{concrete_model, relation_target};
 use super::{Field, is_field_type, model_metadata, own_model_fields};
 
@@ -27,9 +29,10 @@ pub(in crate::types) enum RefinedMember<'db> {
 /// Returns how Django creates the member `name` of the class `class`, specialized with
 /// `specialization`, whose type in the class body is `ty`, or `None` if the member keeps that type.
 ///
-/// Besides the fields of a model, this covers the members whose types depend on a model, which the
-/// `managers` module works out: the managers that a model declares, and `create()` and `update()`
-/// of Django's managers and `QuerySet`s.
+/// Besides the fields of a model, this covers the members whose types depend on a model: the
+/// managers that a model declares, and `create()` and `update()` of Django's managers and
+/// `QuerySet`s, which the `managers` module works out, and the operators that combine two
+/// `QuerySet`s.
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -42,6 +45,12 @@ pub(in crate::types) fn refined_class_member<'db>(
     // classes are not models.
     if let Some(keywords) = ModelKeywords::of_method(name)
         && let Some(method) = model_keywords_method(db, env, class, specialization, ty, keywords)
+    {
+        return Some(RefinedMember::Type(method));
+    }
+    // The operators that combine two `QuerySet`s take any `QuerySet` of the same model.
+    if matches!(name, "__and__" | "__or__" | "__xor__")
+        && let Some(method) = combining_operator_method(db, env, class, specialization, ty)
     {
         return Some(RefinedMember::Type(method));
     }

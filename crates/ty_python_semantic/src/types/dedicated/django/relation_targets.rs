@@ -2,13 +2,14 @@
 //! or with a string that Django resolves once all models are loaded.
 
 use ruff_python_ast::ExprCall;
-use ty_module_resolver::{KnownModule, ModuleName, file_to_module, resolve_module_confident};
+use ty_module_resolver::{KnownModule, ModuleName, resolve_module_confident};
 use ty_python_core::{Program, ProgramFile, definition::Definition, semantic_index};
 
 use crate::Db;
 use crate::place::explicit_global_symbol;
 use crate::types::{ClassBase, ClassType, StaticClassLiteral, Type, definition_expression_type};
 
+use super::definitions::is_module;
 use super::model_metadata;
 
 /// Returns the model that a relation field of the model `source` refers to, given `to`, the type of
@@ -169,9 +170,12 @@ impl<'db> Relation<'db> {
                     "ManyToManyField" => Kind::ManyToMany,
                     _ => return None,
                 };
-                file_to_module(db, base.program_file(db).resolver_file(db))?
-                    .is_known(db, KnownModule::DjangoDbModelsFieldsRelated)
-                    .then_some(kind)
+                is_module(
+                    db,
+                    base.program_file(db),
+                    KnownModule::DjangoDbModelsFieldsRelated,
+                )
+                .then_some(kind)
             })?;
         let to =
             definition_expression_type(db, field, call.arguments.find_argument_value("to", 0)?);
