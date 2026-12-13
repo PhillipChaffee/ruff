@@ -1831,7 +1831,7 @@ impl<'db> StaticClassLiteral<'db> {
         // definition, or not exist at all: a renamed field exists only under its new name.
         let member = match member
             .ignore_possibly_undefined()
-            .and_then(|ty| django::refined_class_member(db, env, self, name, ty))
+            .and_then(|ty| django::refined_class_member(db, env, self, specialization, name, ty))
         {
             Some(django::RefinedMember::Type(ty)) => member.map_type(|_| ty),
             Some(django::RefinedMember::Unbound) => return Member::unbound(),
