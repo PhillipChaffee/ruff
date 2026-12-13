@@ -496,15 +496,19 @@ fn attribute_violation<'db>(
     target: &AttributeContract<'db>,
 ) -> Option<AttributeViolation<'db>> {
     // Django encourages a pattern where nested `Meta` classes are used for model and model form
-    // configuration that would lead to invalid override errors. We suppress errors for that exact
-    // pattern.
+    // configuration that would lead to invalid override errors, and Django REST framework uses the
+    // same pattern for serializers. We suppress errors for that exact pattern.
     if name == "Meta"
         && source.qualifiers.contains(TypeQualifiers::NESTED_CLASS)
         && target.qualifiers.contains(TypeQualifiers::NESTED_CLASS)
         && receiver
             .nominal_class(db, env)
             .and_then(|class| class.static_class_literal(db))
-            .is_some_and(|class| class.is_django_model(db) || django::is_model_form(db, class))
+            .is_some_and(|class| {
+                class.is_django_model(db)
+                    || django::is_model_form(db, class)
+                    || django::is_drf_serializer(db, class)
+            })
     {
         return None;
     }
