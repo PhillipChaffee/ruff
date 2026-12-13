@@ -1,9 +1,11 @@
 mod definitions;
 mod field_values;
+mod relation_targets;
 
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
 use ruff_python_stdlib::identifiers::is_identifier;
+use rustc_hash::FxHashSet;
 use ty_module_resolver::KnownModule;
 use ty_python_core::{
     definition::{Definition, DefinitionKind},
@@ -21,8 +23,10 @@ use crate::types::{
 };
 use crate::{Db, ProgramEnvironment};
 
+use self::field_values::relation_field_type;
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
+use self::relation_targets::Relation;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
 pub(in crate::types) fn is_model_form<'db>(
@@ -50,6 +54,8 @@ struct Field<'db> {
     /// `name` argument renames the field.
     symbol: Name,
     ty: Type<'db>,
+    /// The relation that the field creates, if it is a relation field.
+    relation: Option<Box<Relation<'db>>>,
     metadata: FieldMetadata,
 }
 
@@ -70,6 +76,7 @@ impl<'db> Field<'db> {
             symbol: name.clone(),
             name,
             ty,
+            relation: None,
             metadata: FieldMetadata::default(),
         };
         let module = parsed_module(db, definition.python_file(db)).load(db);
@@ -96,6 +103,7 @@ impl<'db> Field<'db> {
             field.name = Name::new(name.value(db));
         }
 
+        field.relation = Relation::from_call(db, definition, call).map(Box::new);
         field.metadata.primary_key =
             call.arguments
                 .find_keyword("primary_key")
@@ -168,6 +176,159 @@ fn own_model_fields<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> Box
             ))
         })
         .collect()
+}
+
+/// A field that Django copies into a model from an abstract base of the model.
+#[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
+struct CopiedField<'db> {
+    name: Name,
+    /// The abstract model whose class body declares the field.
+    declared_in: StaticClassLiteral<'db>,
+    /// The position of the field in `own_model_fields` of `declared_in`.
+    index: usize,
+}
+
+/// Returns the fields that Django copies into the model `class` from its abstract bases, in the
+/// order in which Django copies them.
+///
+/// This follows `ModelBase.__new__` in `django/db/models/base.py`. Django walks the MRO of `class`
+/// and copies the fields of each abstract model that `class` lists as a base, including the fields
+/// that the abstract model copied from its own abstract bases. It does not copy a field if an
+/// attribute of the same name already exists when it gets to the abstract model: an attribute of
+/// `class`, a field that it copied from an earlier abstract model, a field of a concrete model that
+/// `class` lists as a base, or an attribute of a class before the abstract model in the MRO that
+/// `class` does not list as a model base.
+///
+/// As a result, a model that inherits from an abstract model only through a concrete model, such
+/// as a proxy model or a child in multi-table inheritance, has no copy of its own. It shares the
+/// copy of the concrete model:
+/// ```py
+/// class Node(models.Model):
+///     parent = models.ForeignKey("self", null=True, on_delete=models.CASCADE)
+///
+///     class Meta:
+///         abstract = True
+///
+/// class Category(Node):  # Django copies `parent` into `Category`.
+///     pass
+///
+/// class Subcategory(Category):  # `Subcategory().parent` is the field of `Category`.
+///     pass
+/// ```
+#[salsa::tracked(
+    returns(deref),
+    cycle_initial=|_, _, _, _| Box::default(),
+    heap_size=ruff_memory_usage::heap_size,
+)]
+fn abstract_base_fields<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+) -> Box<[CopiedField<'db>]> {
+    let model_bases: Vec<_> = class
+        .explicit_bases(db)
+        .iter()
+        .filter_map(|base| base.to_class_type(db)?.static_class_literal(db))
+        .filter(|base| base.is_django_model(db))
+        .collect();
+    // Every abstract model is a subclass of `Model`, so it comes before `Model` in the MRO.
+    let bases = class
+        .iter_mro(db, None)
+        .filter_map(ClassBase::into_class)
+        .take_while(|base| !base.is_known(db, KnownClass::DjangoModel))
+        .filter_map(|base| base.static_class_literal(db));
+
+    let mut existing = FxHashSet::default();
+    let mut copied = Vec::new();
+    for base in bases {
+        if model_bases.contains(&base) {
+            let fields = own_model_fields(db, base)
+                .iter()
+                .enumerate()
+                .map(|(index, field)| CopiedField {
+                    name: field.name.clone(),
+                    declared_in: base,
+                    index,
+                })
+                .chain(abstract_base_fields(db, base).iter().cloned());
+            if model_metadata(db, base).is_abstract {
+                copied.extend(fields.filter(|field| existing.insert(field.name.clone())));
+            } else {
+                existing.extend(fields.map(|field| field.name));
+            }
+            continue;
+        }
+
+        // Any other class, including `class` itself, which comes first in the MRO, already has
+        // its attributes when Django gets to the abstract models after it.
+        let table = place_table(db, base.body_scope(db));
+        existing.extend(
+            table
+                .symbols()
+                .filter(|symbol| symbol.is_bound())
+                .map(|symbol| symbol.name().clone()),
+        );
+        // A model also has attributes for its renamed fields and the fields it copies, which its
+        // class body does not bind.
+        if base.is_django_model(db) {
+            existing.extend(
+                own_model_fields(db, base)
+                    .iter()
+                    .map(|field| field.name.clone()),
+            );
+            if base != class {
+                existing.extend(
+                    abstract_base_fields(db, base)
+                        .iter()
+                        .map(|field| field.name.clone()),
+                );
+            }
+        }
+    }
+    copied.into_boxed_slice()
+}
+
+/// Finds the field named `name` that Django copies into the model `class` from an abstract base
+/// (see [`abstract_base_fields`]). Returns the field and its type, specialized for `class` with
+/// `specialization`.
+fn abstract_base_field<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+    specialization: Option<Specialization<'db>>,
+    name: &str,
+) -> Option<(&'db Field<'db>, Type<'db>)> {
+    let copied = abstract_base_fields(db, class)
+        .iter()
+        .find(|field| field.name == name)?;
+    let field = own_model_fields(db, copied.declared_in).get(copied.index)?;
+    let declared_in = class
+        .iter_mro(db, specialization)
+        .filter_map(ClassBase::into_class)
+        .find(|base| base.static_class_literal(db) == Some(copied.declared_in))?;
+    Some((field, declared_in.specialize_type(db, field.ty)))
+}
+
+/// Returns the first class in the MRO of `class`, specialized with `specialization`, that has the
+/// field `field` of the class body of `declared_in`: `declared_in` itself, or a model that copies
+/// the field from it (see [`abstract_base_fields`]).
+fn field_owner<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+    specialization: Option<Specialization<'db>>,
+    declared_in: StaticClassLiteral<'db>,
+    field: &Field<'db>,
+) -> Option<ClassType<'db>> {
+    class
+        .iter_mro(db, specialization)
+        .filter_map(ClassBase::into_class)
+        .find(|base| {
+            base.static_class_literal(db).is_some_and(|base| {
+                base == declared_in
+                    || (base.is_django_model(db)
+                        && abstract_base_fields(db, base).iter().any(|copied| {
+                            copied.declared_in == declared_in && copied.name == field.name
+                        }))
+            })
+        })
 }
 
 /// Metadata extracted from a Django model's `Meta` configuration.
@@ -344,9 +505,41 @@ pub(in crate::types) fn synthesized_member<'db>(
     if let Some(field) = renamed_field(db, class, specialization, name) {
         return Some(field);
     }
+    // A field that Django copies from an abstract base is not in the model's class body, so the
+    // member lookup asks for it here before it finds the field on the abstract base. Django
+    // resolves the target of the copy for this model:
+    // ```py
+    // class Node(models.Model):
+    //     parent = models.ForeignKey("self", null=True, on_delete=models.CASCADE)
+    //
+    //     class Meta:
+    //         abstract = True
+    //
+    // class Category(Node):
+    //     pass
+    //
+    // # Category().parent has type Category | None.
+    // ```
+    // A field of this model's own class body is never a copy, because Django does not copy a
+    // field over an attribute that the model already has (see `abstract_base_fields`).
+    // `refined_class_member` resolves its target.
+    if let Some((field, field_ty)) = abstract_base_field(db, class, specialization, name)
+        && let Some(field) = relation_field_type(db, env, model(), field, field_ty)
+    {
+        return Some(field);
+    }
+    // Like the field itself, the `<field>_id` attribute of a copied field belongs to this model,
+    // which its target is resolved for.
+    if let Some(field_name) = name.strip_suffix("_id")
+        && let Some((field, field_ty)) = abstract_base_field(db, class, specialization, field_name)
+    {
+        let field_ty = relation_field_type(db, env, model(), field, field_ty).unwrap_or(field_ty);
+        return foreign_key_id_type(db, env, model(), field_ty, &field.metadata);
+    }
 
     let field = find_field(name.strip_suffix("_id")?)?;
     let field_ty = field.ty.apply_optional_specialization(db, specialization);
+    let field_ty = relation_field_type(db, env, model(), field, field_ty).unwrap_or(field_ty);
     foreign_key_id_type(db, env, model(), field_ty, &field.metadata)
 }
 
@@ -457,6 +650,12 @@ fn primary_key_field<'db>(
             return (name == "pk").then(|| {
                 let field_ty = base.specialize_type(db, field.ty);
                 let model = class.apply_optional_specialization(db, specialization);
+                // The target is resolved for the model that has the field: the model that declares
+                // it, or the first one that copies it from an abstract base. A proxy model or a
+                // child in multi-table inheritance shares the field of its concrete base.
+                let owner = field_owner(db, class, specialization, literal, field).unwrap_or(base);
+                let field_ty =
+                    relation_field_type(db, env, owner, field, field_ty).unwrap_or(field_ty);
                 foreign_key_id_type(db, env, model, field_ty, &field.metadata).unwrap_or(field_ty)
             });
         }
