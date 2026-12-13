@@ -1,6 +1,7 @@
-//! Whether a class is one of Django's own classes.
+//! Where a class or a file comes from: one of Django's own modules, a known module, or the project.
 
-use ty_module_resolver::file_to_module;
+use ty_module_resolver::{KnownModule, SearchPath, file_to_module};
+use ty_python_core::ProgramFile;
 
 use crate::Db;
 use crate::types::StaticClassLiteral;
@@ -14,4 +15,16 @@ use crate::types::StaticClassLiteral;
 pub(super) fn is_defined_in_django<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> bool {
     file_to_module(db, class.program_file(db).resolver_file(db))
         .is_some_and(|module| module.name(db).first_component() == "django")
+}
+
+/// Returns whether `file` is the module `module`.
+pub(super) fn is_module(db: &dyn Db, file: ProgramFile<'_>, module: KnownModule) -> bool {
+    file_to_module(db, file.resolver_file(db)).is_some_and(|found| found.is_known(db, module))
+}
+
+/// Returns whether `file` belongs to the project, rather than to an installed package.
+pub(super) fn is_first_party(db: &dyn Db, file: ProgramFile<'_>) -> bool {
+    file_to_module(db, file.resolver_file(db))
+        .and_then(|module| module.search_path(db))
+        .is_some_and(SearchPath::is_first_party)
 }

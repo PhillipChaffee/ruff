@@ -2327,6 +2327,21 @@ impl<'db> BindingsElement<'db> {
                         overload.set_return_type(manager);
                     }
 
+                    // Some methods of Django's managers and querysets return a type that depends on
+                    // their arguments, such as the rows of `values_list("title")`, which the stubs
+                    // cannot express.
+                    Type::BoundMethod(bound_method)
+                        if let Some(return_type) = django::method_return_type(
+                            db,
+                            env,
+                            bound_method,
+                            overload,
+                            call_arguments,
+                        ) =>
+                    {
+                        overload.set_return_type(return_type);
+                    }
+
                     Type::BoundMethod(bound_method)
                         if let Type::PropertyInstance(property) =
                             bound_method.self_instance(db)
@@ -3786,6 +3801,19 @@ impl<'db> BindingsElement<'db> {
         }
 
         self.evaluate_property_calls(db, env, call_arguments);
+
+        // Django names an aggregate such as `Count("rating")` in `annotate()` after its arguments,
+        // so the instance records the name.
+        for constructor in self.iter_constructor_items_mut() {
+            if let Some(instance) = django::constructed_instance_type(
+                db,
+                env,
+                constructor.constructed_instance_type(),
+                call_arguments,
+            ) {
+                constructor.set_constructed_instance_type(instance);
+            }
+        }
     }
 }
 

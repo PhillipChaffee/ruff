@@ -3,8 +3,10 @@ mod definitions;
 mod exceptions;
 mod field_values;
 mod inheritance;
+mod lookups;
 mod managers;
 mod many_to_many;
+mod queryset;
 mod relation_targets;
 
 use ruff_db::parsed::parsed_module;
@@ -37,6 +39,9 @@ pub(in crate::types) use self::field_values::{RefinedMember, refined_class_membe
 use self::inheritance::parent_link_member;
 pub(in crate::types) use self::managers::{from_queryset_return_type, is_copied_member};
 use self::managers::{inherited_manager, manager_queryset_method};
+pub(in crate::types) use self::queryset::{
+    constructed_instance_type, method_return_type, report_queryset_call, type_alias_value_override,
+};
 use self::relation_targets::Relation;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
