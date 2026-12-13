@@ -281,6 +281,10 @@ pub enum KnownModule {
     Attrs,
     #[strum(serialize = "django.apps.registry")]
     DjangoAppsRegistry,
+    #[strum(serialize = "django.conf")]
+    DjangoConf,
+    #[strum(serialize = "django.contrib.auth.models")]
+    DjangoContribAuthModels,
     #[strum(serialize = "django.db.models.aggregates")]
     DjangoDbModelsAggregates,
     #[strum(serialize = "django.db.models.base")]
@@ -370,6 +374,8 @@ impl KnownModule {
             Self::Attr => "attr",
             Self::Attrs => "attrs",
             Self::DjangoAppsRegistry => "django.apps.registry",
+            Self::DjangoConf => "django.conf",
+            Self::DjangoContribAuthModels => "django.contrib.auth.models",
             Self::DjangoDbModelsAggregates => "django.db.models.aggregates",
             Self::DjangoDbModelsBase => "django.db.models.base",
             Self::DjangoDbModelsFields => "django.db.models.fields",
@@ -420,6 +426,8 @@ impl KnownModule {
             Self::Attr
             | Self::Attrs
             | Self::DjangoAppsRegistry
+            | Self::DjangoConf
+            | Self::DjangoContribAuthModels
             | Self::DjangoDbModelsAggregates
             | Self::DjangoDbModelsBase
             | Self::DjangoDbModelsFields
