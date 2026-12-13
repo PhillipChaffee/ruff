@@ -29,6 +29,7 @@ use crate::{
         class::{CodeGeneratorKind, FieldKind, MethodDecorator},
         constraints::ConstraintSetBuilder,
         context::InferContext,
+        dedicated::django,
         diagnostic::{
             INCOMPATIBLE_ATTRIBUTE_OVERRIDE, INCOMPATIBLE_METHOD_OVERRIDE,
             INCOMPATIBLE_MUTABLE_OVERRIDE, INCOMPATIBLE_PROPERTY_OVERRIDE, INVALID_ASSIGNMENT,
@@ -848,10 +849,20 @@ fn find_override_target<'db>(
             .generator
             .get_or_init(|| CodeGeneratorKind::from_class(db, literal.into()))
     };
-    if literal
-        .own_synthesized_member_with_generator(db, env, specialization, None, name, generator)
-        .is_none()
-    {
+    let synthesized = literal.own_synthesized_member_with_generator(
+        db,
+        env,
+        specialization,
+        None,
+        name,
+        generator,
+    );
+    // Django copies some members from other classes, such as a manager that a model inherits from
+    // a base class. A subclass that declares the same name overrides the original, not the copy.
+    if synthesized.is_some() && django::is_copied_member(db, literal, name) {
+        return None;
+    }
+    if synthesized.is_none() {
         // A method can declare an instance attribute without adding its name
         // to the class-body symbol table:
         //
@@ -1822,9 +1833,12 @@ pub(super) fn effective_superclass_variable_kind<'db>(
         let superclass_symbol = superclass_symbol_table.symbol(id);
         superclass_symbol.is_bound() || superclass_symbol.is_declared()
     } else {
+        // A manager that Django copies from a base class has the variable kind of the base's
+        // declaration, which the walk up the MRO finds.
         superclass_literal
             .own_synthesized_member(db, env, superclass_specialization, None, &name)
             .is_some()
+            && !django::is_copied_member(db, superclass_literal, &name)
     };
 
     if has_own_member {
