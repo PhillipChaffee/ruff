@@ -7,7 +7,9 @@ use ty_python_core::{Program, ProgramFile, definition::Definition, semantic_inde
 
 use crate::Db;
 use crate::place::explicit_global_symbol;
-use crate::types::{ClassBase, StaticClassLiteral, Type, definition_expression_type};
+use crate::types::{ClassBase, ClassType, StaticClassLiteral, Type, definition_expression_type};
+
+use super::model_metadata;
 
 /// Returns the model that a relation field of the model `source` refers to, given `to`, the type of
 /// the field's target argument, or `None` if `to` does not refer to a model.
@@ -75,6 +77,45 @@ fn module_class<'db>(
         .ignore_possibly_undefined()?
         .as_class_literal()?
         .as_static()
+}
+
+/// Returns the model whose database table stores the rows of the model `model`: `model` itself if
+/// it is a concrete model, or the nearest concrete model in its MRO if it is a proxy model. Returns
+/// `None` if no class in the MRO of `model` is a concrete model, for example if `model` is not a
+/// model.
+///
+/// A proxy model shares the table of a concrete model, possibly through other proxy models. Here,
+/// `Book` is the concrete model of both proxy models:
+/// ```py
+/// class Book(models.Model):
+///     pass
+///
+/// class BookProxy(Book):
+///     class Meta:
+///         proxy = True
+///
+/// class BookProxyProxy(BookProxy):
+///     class Meta:
+///         proxy = True
+/// ```
+///
+/// This does not check whether `model` itself is abstract. An abstract model has no table, and
+/// Django rejects a relation to one. For an abstract model, this returns the nearest concrete model
+/// in its MRO, if there is one.
+pub(super) fn concrete_model<'db>(
+    db: &'db dyn Db,
+    model: ClassType<'db>,
+) -> Option<ClassType<'db>> {
+    let metadata = |class: ClassType<'db>| {
+        let class = class.static_class_literal(db)?;
+        class.is_django_model(db).then(|| model_metadata(db, class))
+    };
+    // Besides other proxy models, a proxy model can inherit from abstract models without fields and
+    // from classes that are not models, before its concrete model.
+    model
+        .iter_mro(db)
+        .filter_map(ClassBase::into_class)
+        .find(|base| metadata(*base).is_some_and(|base| !base.is_abstract && !base.is_proxy))
 }
 
 /// The kind of a relation field.
