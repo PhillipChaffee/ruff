@@ -1,8 +1,9 @@
 //! The value types of model fields that the stubs of the field classes cannot declare: fields whose
 //! class converts its values, fields that the `name` argument renames, relation fields whose
 //! target the stubs cannot infer or whose target is a proxy model, and many-to-many fields (see
-//! [`many_to_many_field_type`]). It also refines the managers that a model declares, and `create()`
-//! and `update()` of Django's managers and `QuerySet`s (see the `managers` module).
+//! [`many_to_many_field_type`]). It also refines the managers that a model declares, `create()`
+//! and `update()` of Django's managers and `QuerySet`s (see the `managers` module), and the model
+//! attributes that other libraries set up (see [`contributed_attribute_type`]).
 
 use crate::types::member::class_member;
 use crate::types::{
@@ -11,6 +12,7 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
+use super::integrations::contributed_attribute_type;
 use super::managers::{ModelKeywords, bound_manager, model_keywords_method};
 use super::many_to_many::many_to_many_field_type;
 use super::relation_targets::{concrete_model, relation_target};
@@ -29,7 +31,8 @@ pub(in crate::types) enum RefinedMember<'db> {
 ///
 /// Besides the fields of a model, this covers the members whose types depend on a model, which the
 /// `managers` module works out: the managers that a model declares, and `create()` and `update()`
-/// of Django's managers and `QuerySet`s.
+/// of Django's managers and `QuerySet`s. It also covers the attributes of a model that other
+/// libraries set up (see [`contributed_attribute_type`]).
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -70,6 +73,10 @@ pub(in crate::types) fn refined_class_member<'db>(
     // Django binds a manager that the class body declares to the model.
     if let Some(manager) = bound_manager(db, env, class, ty) {
         return Some(RefinedMember::Type(manager));
+    }
+    // An object from another library can replace itself when Django creates the model.
+    if let Some(ty) = contributed_attribute_type(db, env, ty) {
+        return Some(RefinedMember::Type(ty));
     }
     // A relation field reads as its target, and a many-to-many field as a manager for its target,
     // also where the stubs cannot infer the target (see `relation_field_type`).

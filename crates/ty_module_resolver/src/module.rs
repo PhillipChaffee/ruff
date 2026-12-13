@@ -279,6 +279,8 @@ pub enum KnownModule {
     // Third-party modules
     Attr,
     Attrs,
+    #[strum(serialize = "django.apps.registry")]
+    DjangoAppsRegistry,
     #[strum(serialize = "django.db.models.base")]
     DjangoDbModelsBase,
     #[strum(serialize = "django.db.models.fields")]
@@ -319,6 +321,8 @@ pub enum KnownModule {
     PytestMarkStructures,
     #[strum(serialize = "_pytest.outcomes")]
     PytestOutcomes,
+    #[strum(serialize = "rest_framework.serializers")]
+    RestFrameworkSerializers,
     #[strum(serialize = "sqlmodel.main")]
     SqlModelMain,
 }
@@ -361,6 +365,7 @@ impl KnownModule {
             Self::Struct => "struct",
             Self::Attr => "attr",
             Self::Attrs => "attrs",
+            Self::DjangoAppsRegistry => "django.apps.registry",
             Self::DjangoDbModelsBase => "django.db.models.base",
             Self::DjangoDbModelsFields => "django.db.models.fields",
             Self::DjangoDbModelsFieldsRelated => "django.db.models.fields.related",
@@ -381,6 +386,7 @@ impl KnownModule {
             Self::PytestFixtures => "_pytest.fixtures",
             Self::PytestMarkStructures => "_pytest.mark.structures",
             Self::PytestOutcomes => "_pytest.outcomes",
+            Self::RestFrameworkSerializers => "rest_framework.serializers",
             Self::SqlModelMain => "sqlmodel.main",
         }
     }
@@ -407,6 +413,7 @@ impl KnownModule {
         match self {
             Self::Attr
             | Self::Attrs
+            | Self::DjangoAppsRegistry
             | Self::DjangoDbModelsBase
             | Self::DjangoDbModelsFields
             | Self::DjangoDbModelsFieldsRelated
@@ -427,6 +434,7 @@ impl KnownModule {
             | Self::PytestFixtures
             | Self::PytestMarkStructures
             | Self::PytestOutcomes
+            | Self::RestFrameworkSerializers
             | Self::SqlModelMain => true,
             Self::Builtins
             | Self::Enum
