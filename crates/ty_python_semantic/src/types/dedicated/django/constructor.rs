@@ -114,8 +114,8 @@ fn inherited_init<'db>(
 /// model `class`, specialized with `specialization`, or `None` if we cannot see every such name.
 ///
 /// The names are:
-/// - each field, under the name that its `name` argument gives it, including the fields that the
-///   model inherits from abstract models;
+/// - each field other than a many-to-many field, under the name that its `name` argument gives
+///   it, including the fields that the model inherits from abstract models;
 /// - `<field>_id` for each foreign key;
 /// - `pk`, and `id` for an automatic primary key;
 /// - each property of the model and of its base classes.
@@ -189,6 +189,12 @@ pub(super) fn field_keyword_parameters<'db>(
     for field in model_fields(db, class) {
         if adds_fields(db, env, field) {
             return None;
+        }
+        // Django prohibits assigning to a many-to-many field, so the constructor raises a
+        // `TypeError` for its name. The relation is set with the manager once the instance is
+        // saved.
+        if is_field_type(db, env, field.ty, KnownClass::DjangoManyToManyField) {
+            continue;
         }
         // The same test that decides whether the model has a `<field>_id` attribute.
         let is_foreign_key = is_field_type(db, env, field.ty, KnownClass::DjangoForeignKey);

@@ -145,6 +145,10 @@ pub(super) struct Relation<'db> {
     /// `None` means that the argument is absent or that its value is not a string literal. Only
     /// in the first case does Django name the reverse accessor after the source model.
     related_name: Option<Name>,
+    /// The type of the `through` argument of a many-to-many field, which names the model of the
+    /// intermediate table, like `to` names the target. Without it, Django creates that model. It is
+    /// always `None` for a foreign key or a one-to-one field.
+    pub(super) through: Option<Type<'db>>,
 }
 
 impl<'db> Relation<'db> {
@@ -185,10 +189,20 @@ impl<'db> Relation<'db> {
                 definition_expression_type(db, field, &keyword.value).as_string_literal()
             })
             .map(|name| Name::new(name.value(db)));
+        // Only a many-to-many field names an intermediate model. The sixth positional argument of
+        // a foreign key is `parent_link`.
+        let through = match kind {
+            Kind::ManyToMany => call
+                .arguments
+                .find_argument_value("through", 5)
+                .map(|value| definition_expression_type(db, field, value)),
+            Kind::ForeignKey | Kind::OneToOne => None,
+        };
         Some(Self {
             kind,
             to,
             related_name,
+            through,
         })
     }
 }
