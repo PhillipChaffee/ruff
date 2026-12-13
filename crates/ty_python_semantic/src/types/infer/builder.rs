@@ -1081,7 +1081,9 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         self.scope
     }
 
-    /// Attaches the call site's scope so generic argument matching can detect recursive calls.
+    /// Attaches the call site's scope so generic argument matching can detect recursive calls, and
+    /// so special cases can depend on the file that contains the call: Django's `apps.get_model()`
+    /// keeps its declared return type when the call is in a `migrations` package.
     fn bindings_for_call(
         &self,
         callable_type: Type<'db>,

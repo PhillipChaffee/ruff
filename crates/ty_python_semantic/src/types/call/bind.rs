@@ -592,6 +592,7 @@ impl<'db> BindingsElement<'db> {
         call_arguments: &CallArguments<'_, 'db>,
         call_expression_tcx: TypeContext<'db>,
         dataclass_field_specifiers: &[Type<'db>],
+        call_site_scope: Option<ScopeId<'db>>,
         mode: CheckTypesMode,
     ) {
         for item in &mut self.items {
@@ -610,7 +611,13 @@ impl<'db> BindingsElement<'db> {
             return;
         }
 
-        self.evaluate_known_cases(db, env, call_arguments, dataclass_field_specifiers);
+        self.evaluate_known_cases(
+            db,
+            env,
+            call_arguments,
+            dataclass_field_specifiers,
+            call_site_scope,
+        );
 
         // For constructor bindings with deferred downstream checks, validate downstream
         // bindings if the matched overload is instance-returning.
@@ -755,7 +762,8 @@ pub(crate) struct Bindings<'db> {
     /// Each element may contain multiple `CallableBinding`s if it came from an intersection.
     elements: Vec<BindingsElement<'db>>,
 
-    /// The lexical scope used to detect recursive generic calls.
+    /// The lexical scope that contains the call. It is used to detect recursive generic calls,
+    /// and by special cases whose return type depends on the file that contains the call.
     call_site_scope: Option<ScopeId<'db>>,
 }
 
@@ -1760,6 +1768,7 @@ impl<'db> Bindings<'db> {
                 call_arguments,
                 call_expression_tcx,
                 dataclass_field_specifiers,
+                self.call_site_scope,
                 mode,
             );
 
@@ -1828,7 +1837,13 @@ impl<'db> Bindings<'db> {
         dataclass_field_specifiers: &[Type<'db>],
     ) {
         for element in &mut self.elements {
-            element.evaluate_known_cases(db, env, call_arguments, dataclass_field_specifiers);
+            element.evaluate_known_cases(
+                db,
+                env,
+                call_arguments,
+                dataclass_field_specifiers,
+                self.call_site_scope,
+            );
         }
 
         for constructor in self.iter_constructor_items_mut() {
@@ -2005,12 +2020,15 @@ impl<'db> Bindings<'db> {
 impl<'db> BindingsElement<'db> {
     /// Evaluates the return type of certain known callables, where we have special-case logic to
     /// determine the return type in a way that isn't directly expressible in the type system.
+    ///
+    /// `call_site_scope` is the scope that contains the call, if known.
     fn evaluate_known_cases(
         &mut self,
         db: &'db dyn Db,
         env: &ProgramEnvironment<'db>,
         call_arguments: &CallArguments<'_, 'db>,
         dataclass_field_specifiers: &[Type<'db>],
+        call_site_scope: Option<ScopeId<'db>>,
     ) {
         let to_bool = |ty: &Option<Type<'_>>, default| {
             ty.map_or(Some(default), |ty| match ty.as_literal_value_kind() {
@@ -2340,6 +2358,25 @@ impl<'db> BindingsElement<'db> {
                         ) =>
                     {
                         overload.set_return_type(return_type);
+                    }
+
+                    // Django's `apps.get_model()` returns the model class that its string
+                    // arguments name. Whether the registry holds the current models depends on
+                    // the file that contains the call.
+                    Type::BoundMethod(bound_method)
+                        if bound_method
+                            .function(db)
+                            .is_some_and(|function| function.name(db) == "get_model")
+                            && let Some(scope) = call_site_scope
+                            && let Some(model) = django::get_model_return_type(
+                                db,
+                                env,
+                                scope.program_file(db),
+                                bound_method.self_instance(db),
+                                overload,
+                            ) =>
+                    {
+                        overload.set_return_type(model);
                     }
 
                     Type::BoundMethod(bound_method)

@@ -3,6 +3,7 @@ mod definitions;
 mod exceptions;
 mod field_values;
 mod inheritance;
+mod integrations;
 mod lookups;
 mod managers;
 mod many_to_many;
@@ -37,6 +38,7 @@ use self::field_values::relation_field_type;
 use self::field_values::renamed_field;
 pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
 use self::inheritance::parent_link_member;
+pub(in crate::types) use self::integrations::{get_model_return_type, is_drf_serializer};
 pub(in crate::types) use self::managers::{from_queryset_return_type, is_copied_member};
 use self::managers::{inherited_manager, manager_queryset_method};
 pub(in crate::types) use self::queryset::{
