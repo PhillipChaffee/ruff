@@ -116,6 +116,8 @@ pub enum KnownClass {
 
     /// `django.db.models.fields.related.ForeignKey`
     DjangoForeignKey,
+    /// `django.db.models.fields.related.ManyToManyField`
+    DjangoManyToManyField,
 
     /// `django.forms.models.ModelForm`
     DjangoModelForm,
@@ -449,6 +451,7 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
+            | Self::DjangoManyToManyField
             | Self::DjangoModelForm
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
@@ -598,6 +601,7 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
+            | Self::DjangoManyToManyField
             | Self::DjangoModelForm
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel
@@ -688,6 +692,7 @@ impl KnownClass {
             Self::DjangoDateField => Properties::empty(),
             Self::DjangoField => Properties::empty(),
             Self::DjangoForeignKey => Properties::empty(),
+            Self::DjangoManyToManyField => Properties::empty(),
             Self::DjangoModel => Properties::empty(),
             Self::DjangoModelForm => Properties::empty(),
             Self::Enum => Properties::empty(),
@@ -936,6 +941,7 @@ impl KnownClass {
             Self::DjangoField => "Field",
             Self::DjangoDateField => "DateField",
             Self::DjangoForeignKey => "ForeignKey",
+            Self::DjangoManyToManyField => "ManyToManyField",
             Self::DjangoModelForm => "ModelForm",
             Self::FactoryMetaClass => "FactoryMetaClass",
             Self::PydanticBaseModel => "BaseModel",
@@ -1392,6 +1398,7 @@ impl KnownClass {
             Self::DjangoModel => KnownModule::DjangoDbModelsBase,
             Self::DjangoField | Self::DjangoDateField => KnownModule::DjangoDbModelsFields,
             Self::DjangoForeignKey => KnownModule::DjangoDbModelsFieldsRelated,
+            Self::DjangoManyToManyField => KnownModule::DjangoDbModelsFieldsRelated,
             Self::DjangoModelForm => KnownModule::DjangoFormsModels,
             Self::FactoryMetaClass => KnownModule::FactoryBase,
             Self::PydanticBaseModel => KnownModule::PydanticMain,
@@ -1515,6 +1522,7 @@ impl KnownClass {
             "Field" => &[Self::Field, Self::DjangoField],
             "DateField" => &[Self::DjangoDateField],
             "ForeignKey" => &[Self::DjangoForeignKey],
+            "ManyToManyField" => &[Self::DjangoManyToManyField],
             "FactoryMetaClass" => &[Self::FactoryMetaClass],
             "KW_ONLY" => &[Self::KwOnly],
             "NamedTupleFallback" => &[Self::NamedTupleFallback],
@@ -1649,6 +1657,7 @@ impl KnownClass {
             | Self::DjangoField
             | Self::DjangoDateField
             | Self::DjangoForeignKey
+            | Self::DjangoManyToManyField
             | Self::DjangoModelForm
             | Self::FactoryMetaClass
             | Self::PydanticBaseModel

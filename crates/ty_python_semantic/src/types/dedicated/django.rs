@@ -2,6 +2,7 @@ mod constructor;
 mod definitions;
 mod exceptions;
 mod field_values;
+mod many_to_many;
 mod relation_targets;
 
 use ruff_db::parsed::parsed_module;
