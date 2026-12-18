@@ -47,6 +47,9 @@ struct AttributeContract<'db> {
     method_kind: AttributeMethodKind,
     is_frozen_field: bool,
     qualifiers: TypeQualifiers,
+    /// Whether Django gives the member a more precise type than the declaration that this
+    /// contract describes (see [`ClassType::own_declared_class_member`]).
+    is_refined: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,6 +75,7 @@ struct UnboundAttribute<'db> {
     instance_member: PlaceAndQualifiers<'db>,
     is_descriptor: bool,
     is_method: bool,
+    is_refined: bool,
 }
 
 /// Selects the declaration that supplies an attribute's override contract.
@@ -178,10 +182,29 @@ fn unbound_member_contract<'db>(
     {
         return None;
     }
-    let mut class_member = if kind == AttributeContractKind::Receiver {
-        PlaceAndQualifiers::unbound()
+    // Django gives some members of a model a more precise type than their declaration, such as a
+    // manager that it binds to each model. A subclass that redeclares the member is checked
+    // against the declaration, as for any other class:
+    //
+    // ```python
+    // class Newsletter(models.Model):
+    //     objects: ClassVar[models.Manager["Newsletter"]] = models.Manager()
+    //
+    //     class Meta:
+    //         abstract = True
+    //
+    // class Digest(Newsletter):
+    //     objects = models.Manager()  # Bound to `Digest`, but declared like `Newsletter.objects`.
+    // ```
+    let (mut class_member, is_refined) = if kind == AttributeContractKind::Receiver {
+        (PlaceAndQualifiers::unbound(), false)
     } else {
-        owner.own_class_member(db, env, None, name).inner
+        let declared = owner.own_declared_class_member(db, env, name).inner;
+        // Of the classes that a project can define, only a model has members that Django
+        // refines, so other classes skip the second lookup.
+        let is_refined = literal.is_django_model(db)
+            && owner.own_class_member(db, env, None, name).inner != declared;
+        (declared, is_refined)
     };
     let instance_member = if matches!(
         class_member.ignore_possibly_undefined(),
@@ -258,6 +281,7 @@ fn unbound_member_contract<'db>(
         instance_member,
         is_descriptor,
         is_method: is_method_type(db, own_place.ty),
+        is_refined,
     }))
 }
 
@@ -276,6 +300,7 @@ fn bind_attribute<'db>(
         instance_member,
         is_descriptor,
         is_method,
+        is_refined,
     } = *attribute;
     let qualifiers = class_member.qualifiers | instance_member.qualifiers;
     let is_nested_class = qualifiers.contains(TypeQualifiers::NESTED_CLASS);
@@ -378,6 +403,7 @@ fn bind_attribute<'db>(
         },
         is_frozen_field: is_frozen && literal.is_own_dataclass_instance_field(db, name),
         qualifiers,
+        is_refined,
     })
 }
 
@@ -562,8 +588,12 @@ fn attribute_violation<'db>(
     } else {
         target_receiver
     };
-    let receiver_writable =
-        source.write.is_some() && receiver.is_attribute_writable_with(db, env, name, write);
+    // A write through the receiver uses the member's type, which can be more precise than its
+    // declaration for a member of a Django model, such as a manager that Django binds to the
+    // receiver's model. For such a member, we check the write only against the declaration
+    // (`source.write`), as for the rest of the contract.
+    let receiver_writable = source.write.is_some()
+        && (source.is_refined || receiver.is_attribute_writable_with(db, env, name, write));
     if !source
         .write
         .is_some_and(|source_write| write.is_assignable_to(db, env, source_write))

@@ -12,6 +12,7 @@ pub(super) use self::named_tuple::{
     DynamicNamedTupleAnchor, DynamicNamedTupleLiteral, NamedTupleField, NamedTupleSpec,
 };
 pub use self::slots::SlotDescriptorType;
+use self::static_literal::MemberTypes;
 pub(crate) use self::static_literal::{
     ExpandedClassBaseEntry, FrozenDataclassDispatch, StaticClassHeader, StaticClassLiteral,
     expanded_class_base_entries,
@@ -1918,6 +1919,37 @@ impl<'db> ClassType<'db> {
         inherited_generic_context: Option<GenericContext<'db>>,
         name: &str,
     ) -> Member<'db> {
+        self.own_class_member_impl(
+            db,
+            env,
+            inherited_generic_context,
+            name,
+            MemberTypes::Refined,
+        )
+    }
+
+    /// Returns the class member named `name` like [`ClassType::own_class_member`], but with the
+    /// type of its declaration, without the more precise type that Django gives some members (see
+    /// [`MemberTypes::Refined`]).
+    pub(super) fn own_declared_class_member(
+        self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+        name: &str,
+    ) -> Member<'db> {
+        self.own_class_member_impl(db, env, None, name, MemberTypes::Declared)
+    }
+
+    /// Returns the class member named `name` like [`ClassType::own_class_member`], with the types
+    /// that `member_types` selects.
+    fn own_class_member_impl(
+        self,
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+        inherited_generic_context: Option<GenericContext<'db>>,
+        name: &str,
+        member_types: MemberTypes,
+    ) -> Member<'db> {
         fn synthesize_getitem_overload_signature<'db>(
             index_annotation: Type<'db>,
             return_annotation: Type<'db>,
@@ -1950,7 +1982,14 @@ impl<'db> ClassType<'db> {
             let specialization = specialization
                 .map(|specialization| specialization.tuple_runtime_element_specialization(db));
             class_literal
-                .own_class_member(db, env, inherited_generic_context, specialization, name)
+                .own_class_member_impl(
+                    db,
+                    env,
+                    inherited_generic_context,
+                    specialization,
+                    name,
+                    member_types,
+                )
                 .map_type(|ty| ty.apply_optional_owner_specialization_to_member(db, specialization))
         };
 
