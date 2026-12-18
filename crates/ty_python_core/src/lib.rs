@@ -383,6 +383,9 @@ pub struct NarrowingAliasPredicate<'db> {
     /// Loop-header definitions for narrowed places that can reach this use from loops entered
     /// after evaluating the alias.
     pub intervening_loop_headers: Box<[ScopedDefinitionId]>,
+    /// The first definition ID allocated after the alias assignment. A place with a live binding
+    /// at or after this ID was assigned between the alias and this use.
+    first_definition_after_alias: ScopedDefinitionId,
 }
 
 impl<'db> SemanticIndex<'db> {

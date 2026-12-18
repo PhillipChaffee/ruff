@@ -185,6 +185,46 @@ def _():
         reveal_type(c.x)  # revealed: int
 ```
 
+### Attributes with an `_id` suffix
+
+A check of `c.foo_id` narrows only `c.foo_id`. ty narrows `c.foo` too only for the ID attribute of a
+nullable Django foreign key (see `external/django_foreign_key_narrowing.md`), so the attribute
+`c.foo` of another class keeps its type:
+
+```py
+class Foo: ...
+
+class C:
+    foo: Foo | None
+    foo_id: int | None
+
+def _(c: C):
+    if c.foo_id is not None:
+        reveal_type(c.foo_id)  # revealed: int
+        reveal_type(c.foo)  # revealed: Foo | None
+
+    if c.foo_id:  # error: [truthiness-test-of-none-union]
+        reveal_type(c.foo)  # revealed: Foo | None
+```
+
+An assignment to `c.foo` does not end the narrowing of `c.foo_id` by a check stored in a variable,
+whether it comes before the use or later in a loop body:
+
+```py
+def _(c: C):
+    has_id = c.foo_id is not None
+    c.foo = Foo()
+    if has_id:
+        reveal_type(c.foo_id)  # revealed: int
+
+def _(c: C):
+    has_id = c.foo_id is not None
+    for _ in range(3):
+        if has_id:
+            reveal_type(c.foo_id)  # revealed: int
+        c.foo = Foo()
+```
+
 ## Subscript narrowing
 
 ### Number subscript
