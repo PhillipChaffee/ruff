@@ -162,9 +162,10 @@ impl<'db> FrozenDataclassDispatch<'db> {
 /// The types that a lookup of a class body's own member gives that member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MemberTypes {
-    /// The types that the members have at runtime. A member of a Django model, or `create()` and
-    /// `update()` of one of Django's managers, can have a more precise type than its declaration
-    /// (see `django::refined_class_member`).
+    /// The types that the members have at runtime. A member of a Django model, `create()` and
+    /// `update()` of one of Django's managers or `QuerySet`s, or the operators `__and__`, `__or__`
+    /// and `__xor__` of Django's `QuerySet`, can have a more precise type than its declaration (see
+    /// `django::refined_class_member`).
     Refined,
     /// The types of the members' declarations, as the class body writes them.
     Declared,

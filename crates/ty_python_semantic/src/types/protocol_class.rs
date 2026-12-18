@@ -828,6 +828,24 @@ impl<'db> ProtocolInterface<'db> {
         Self::new(db, env.program(db), members)
     }
 
+    /// Synthesize a new protocol interface with the given members.
+    ///
+    /// All created members will be mutable attribute members, which accept writes of their type.
+    pub(super) fn with_attribute_members<'a, M>(
+        db: &'db dyn Db,
+        env: &ProgramEnvironment<'db>,
+        members: M,
+    ) -> Self
+    where
+        M: IntoIterator<Item = (&'a str, Type<'db>)>,
+    {
+        let members: BTreeMap<_, _> = members
+            .into_iter()
+            .map(|(name, ty)| (Name::new(name), ProtocolMemberData::mutable_attribute(ty)))
+            .collect();
+        Self::new(db, env.program(db), members)
+    }
+
     pub(super) fn single_readonly_member(self, db: &'db dyn Db, ty: Type<'db>) -> Option<&'db str> {
         let member = self.members(db).exactly_one().ok()?;
         (member.data == &ProtocolMemberData::readonly_property(ty)).then_some(member.name())
@@ -1835,6 +1853,17 @@ impl<'db> ProtocolMemberData<'db> {
             kind: ProtocolMemberKind::Property { read, write },
             qualifiers: TypeQualifiers::default(),
             definition,
+        }
+    }
+
+    fn mutable_attribute(ty: Type<'db>) -> Self {
+        Self {
+            kind: ProtocolMemberKind::Attribute(ProtocolAnnotation {
+                ty,
+                self_binding_context: None,
+            }),
+            qualifiers: TypeQualifiers::default(),
+            definition: None,
         }
     }
 

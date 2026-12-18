@@ -88,12 +88,21 @@ pub(super) fn parent_link_names<'db>(
     db: &'db dyn Db,
     class: StaticClassLiteral<'db>,
 ) -> impl Iterator<Item = Name> + 'db {
-    parent_links(db, class).iter().flat_map(|link| {
-        [
-            Name::concat(&[&link.name, "_ptr"]),
-            Name::concat(&[&link.name, "_ptr_id"]),
-        ]
+    parent_link_fields(db, class).flat_map(|(field, _)| {
+        let key = Name::concat(&[&field, "_id"]);
+        [field, key]
     })
+}
+
+/// Returns the `<parent>_ptr` fields that the parent links of the model `class` add, each with the
+/// parent model that it relates to. The key of each field is `<parent>_ptr_id`.
+pub(super) fn parent_link_fields<'db>(
+    db: &'db dyn Db,
+    class: StaticClassLiteral<'db>,
+) -> impl Iterator<Item = (Name, ClassType<'db>)> + 'db {
+    parent_links(db, class)
+        .iter()
+        .map(|link| (Name::concat(&[&link.name, "_ptr"]), link.parent))
 }
 
 /// Returns the attribute `name` that a parent link adds to the model `class`, specialized with
