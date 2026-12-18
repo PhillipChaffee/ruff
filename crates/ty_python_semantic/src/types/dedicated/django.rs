@@ -9,6 +9,8 @@ mod managers;
 mod many_to_many;
 mod queryset;
 mod relation_targets;
+mod settings;
+mod user_model;
 
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
@@ -45,6 +47,7 @@ pub(in crate::types) use self::queryset::{
     constructed_instance_type, method_return_type, report_queryset_call, type_alias_value_override,
 };
 use self::relation_targets::Relation;
+pub(in crate::types) use self::user_model::type_alias_override;
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
 pub(in crate::types) fn is_model_form<'db>(
