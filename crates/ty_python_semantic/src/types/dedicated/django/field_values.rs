@@ -1,12 +1,16 @@
 //! The value types of model fields that the stubs of the field classes cannot declare: fields whose
-//! class converts its values, and fields that the `name` argument renames.
+//! class converts its values, fields that the `name` argument renames, and relation fields whose
+//! target the stubs cannot infer.
 
 use crate::types::member::class_member;
-use crate::types::{ClassBase, ClassType, KnownClass, Specialization, StaticClassLiteral, Type};
+use crate::types::{
+    ClassBase, ClassType, KnownClass, Specialization, StaticClassLiteral, Type, UnionType,
+};
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
-use super::{is_field_type, own_model_fields};
+use super::relation_targets::relation_target;
+use super::{Field, is_field_type, model_metadata, own_model_fields};
 
 /// A member of a model's class body as Django creates it, when that differs from the member's
 /// definition.
@@ -17,12 +21,13 @@ pub(in crate::types) enum RefinedMember<'db> {
     Unbound,
 }
 
-/// Returns how Django creates the member `name` of the class `class`, whose type in the class body
-/// is `ty`, or `None` if the member keeps that type.
+/// Returns how Django creates the member `name` of the class `class`, specialized with
+/// `specialization`, whose type in the class body is `ty`, or `None` if the member keeps that type.
 pub(in crate::types) fn refined_class_member<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
     class: StaticClassLiteral<'db>,
+    specialization: Option<Specialization<'db>>,
     name: &str,
     ty: Type<'db>,
 ) -> Option<RefinedMember<'db>> {
@@ -31,6 +36,9 @@ pub(in crate::types) fn refined_class_member<'db>(
     if !class.is_django_model(db) {
         return None;
     }
+    let field = own_model_fields(db, class)
+        .iter()
+        .find(|field| field.symbol == name);
     // Django creates the attribute of a renamed field only under its new name (see
     // `renamed_field`), so the name it is assigned to in the class body does not exist:
     // ```py
@@ -39,13 +47,80 @@ pub(in crate::types) fn refined_class_member<'db>(
     //
     // # Article().views does not exist.
     // ```
-    if own_model_fields(db, class)
-        .iter()
-        .any(|field| field.symbol == name && field.name != name)
-    {
+    if field.is_some_and(|field| field.name != name) {
         return Some(RefinedMember::Unbound);
     }
-    converted_field_type(db, env, ty).map(RefinedMember::Type)
+    if let Some(ty) = converted_field_type(db, env, ty) {
+        return Some(RefinedMember::Type(ty));
+    }
+    // A relation field reads as its target, also where the stubs cannot infer the target (see
+    // `relation_field_type`).
+    let field = field?;
+    let model = class.apply_optional_specialization(db, specialization);
+    relation_field_type(db, env, model, field, ty).map(RefinedMember::Type)
+}
+
+/// Returns the type of the relation field `field` of the model `model`, whose type according to
+/// the stubs is `ty`, with the target that the field names. Returns `None` if `field` is not a
+/// relation field, if `model` is abstract, if the stubs infer the target, or if we cannot resolve
+/// the target.
+///
+/// django-stubs infers the target of a foreign key or a one-to-one field from the type parameters of
+/// the field class, which its constructor sets from a model class. A target given as a string, or
+/// any target of a field class that has no type parameters, reads as `Any`:
+/// ```py
+/// class PlainForeignKey(models.ForeignKey):
+///     pass
+///
+/// class Book(models.Model):
+///     author = models.ForeignKey("Author", on_delete=models.CASCADE)
+///     editor = PlainForeignKey(Author, null=True, on_delete=models.SET_NULL)
+/// ```
+///
+/// For such a field, we resolve the target with [`relation_target`] and specialize the nearest
+/// generic base of the field class with it. Here, `author` has type `ForeignKey[Author, Author]`,
+/// and `editor` has type `ForeignKey[Author | None, Author | None]`.
+pub(super) fn relation_field_type<'db>(
+    db: &'db dyn Db,
+    env: &ProgramEnvironment<'db>,
+    model: ClassType<'db>,
+    field: &Field<'db>,
+    ty: Type<'db>,
+) -> Option<Type<'db>> {
+    let relation = field.relation.as_deref()?;
+    let source = model.static_class_literal(db)?;
+    // Django resolves `"self"` and bare names for each concrete model that inherits a field from an
+    // abstract model (see `synthesized_member`), so the abstract model has no target of its own.
+    if model_metadata(db, source).is_abstract {
+        return None;
+    }
+
+    // A target that the stubs infer takes precedence. A many-to-many field reads as a manager, not
+    // as `Any`, so it keeps its type here.
+    let instance = Type::instance(db, env, model);
+    // `Err` means that the call to `__get__` is invalid, and `Ok(None)` that the field class
+    // defines no `__get__`.
+    let Ok(Some(read)) =
+        ty.try_call_dunder_get(db, env, Some(instance), instance.to_meta_type(db, env))
+    else {
+        return None;
+    };
+    let read_ty = read
+        .return_type
+        .filter_union(db, env, |element| !element.is_none(db));
+    if !read_ty.is_dynamic() {
+        return None;
+    }
+
+    let target = relation_target(db, source, relation.to)?;
+    let target = Type::instance(db, env, target.default_specialization(db));
+    let value_ty = if field.metadata.null {
+        UnionType::from_elements(db, env, [target, Type::none(db, env)])
+    } else {
+        target
+    };
+    let field_class = ty.nominal_class(db, env)?.static_class_literal(db)?;
+    specialized_field_type(db, env, field_class, value_ty, value_ty)
 }
 
 /// Returns the type of the renamed field of the model `class` whose new attribute name is `name`,

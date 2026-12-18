@@ -179,9 +179,8 @@ def _(magazine: Magazine):
 ## Foreign key that converts its values
 
 A foreign key reads as an instance of its related model, which Django looks up from the stored key,
-whatever `from_db_value()` returns. A subclass of `ForeignKey` that overrides `from_db_value()`
-keeps the value types that the stubs give `ForeignKey`, which are `Any` for a subclass without type
-arguments:
+whatever `from_db_value()` returns. This includes a subclass of `ForeignKey` that overrides
+`from_db_value()`:
 
 ```py
 from typing import Any
@@ -199,8 +198,7 @@ class Book(models.Model):
     author = AuthorKey(Author, on_delete=models.CASCADE)
 
 def _(book: Book):
-    # TODO: Infer `Author` for `book.author`.
-    reveal_type(book.author)  # revealed: Any
+    reveal_type(book.author)  # revealed: Author
 ```
 
 ## Renamed field
