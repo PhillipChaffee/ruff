@@ -1,6 +1,7 @@
 //! The value types of model fields that the stubs of the field classes cannot declare: fields whose
-//! class converts its values, fields that the `name` argument renames, and relation fields whose
-//! target the stubs cannot infer or whose target is a proxy model.
+//! class converts its values, fields that the `name` argument renames, relation fields whose
+//! target the stubs cannot infer or whose target is a proxy model, and many-to-many fields (see
+//! [`many_to_many_field_type`]).
 
 use crate::types::member::class_member;
 use crate::types::{
@@ -9,6 +10,7 @@ use crate::types::{
 use crate::{Db, ProgramEnvironment};
 
 use super::definitions::is_defined_in_django;
+use super::many_to_many::many_to_many_field_type;
 use super::relation_targets::{concrete_model, relation_target};
 use super::{Field, is_field_type, model_metadata, own_model_fields};
 
@@ -53,8 +55,8 @@ pub(in crate::types) fn refined_class_member<'db>(
     if let Some(ty) = converted_field_type(db, env, ty) {
         return Some(RefinedMember::Type(ty));
     }
-    // A relation field reads as its target, also where the stubs cannot infer the target (see
-    // `relation_field_type`).
+    // A relation field reads as its target, and a many-to-many field as a manager for its target,
+    // also where the stubs cannot infer the target (see `relation_field_type`).
     let field = field?;
     let model = class.apply_optional_specialization(db, specialization);
     relation_field_type(db, env, model, field, ty).map(RefinedMember::Type)
@@ -62,8 +64,9 @@ pub(in crate::types) fn refined_class_member<'db>(
 
 /// Returns the type of the relation field `field` of the model `model`, whose type according to
 /// the stubs is `ty`, with the target that the field names. Returns `None` if `field` is not a
-/// relation field, if `model` is abstract, if the stubs infer a target that is not a proxy model,
-/// or if we cannot resolve the target.
+/// relation field or if `model` is abstract. For a foreign key or a one-to-one field, it also
+/// returns `None` if the stubs infer a target that is not a proxy model, or if we cannot resolve
+/// the target.
 ///
 /// django-stubs infers the target of a foreign key or a one-to-one field from the type parameters of
 /// the field class, which its constructor sets from a model class. A target given as a string, or
@@ -94,6 +97,9 @@ pub(in crate::types) fn refined_class_member<'db>(
 /// ```
 ///
 /// Here, `favourite` has type `ForeignKey[Book, BookProxy]`.
+///
+/// A many-to-many field reads as a manager whose type arguments are the target and the model of the
+/// intermediate table. Its type comes from [`many_to_many_field_type`].
 pub(super) fn relation_field_type<'db>(
     db: &'db dyn Db,
     env: &ProgramEnvironment<'db>,
@@ -107,6 +113,10 @@ pub(super) fn relation_field_type<'db>(
     // abstract model (see `synthesized_member`), so the abstract model has no target of its own.
     if model_metadata(db, source).is_abstract {
         return None;
+    }
+    // A many-to-many field reads as a manager for its target, not as an instance of the target.
+    if relation.is_many_to_many() {
+        return many_to_many_field_type(db, env, model, &field.name, relation, ty);
     }
 
     let instance = Type::instance(db, env, model);
@@ -127,8 +137,7 @@ pub(super) fn relation_field_type<'db>(
     };
     let accepted = concrete_model(db, target).unwrap_or(target);
     // A target that the stubs infer takes precedence, unless it is a proxy model: the stubs accept
-    // only instances of the proxy model. A many-to-many field reads as a manager, not as a model,
-    // so it keeps its type here.
+    // only instances of the proxy model.
     if !read_ty.is_dynamic() && accepted == target {
         return None;
     }
@@ -191,9 +200,11 @@ fn converted_field_type<'db>(
     ty: Type<'db>,
 ) -> Option<Type<'db>> {
     // A foreign key, including a one-to-one field, reads as an instance of its related model,
-    // whatever its conversion methods return.
+    // whatever its conversion methods return. A many-to-many field reads as a manager, and Django
+    // never converts its values: they are rows of the intermediate table.
     if !is_field_type(db, env, ty, KnownClass::DjangoField)
         || is_field_type(db, env, ty, KnownClass::DjangoForeignKey)
+        || is_field_type(db, env, ty, KnownClass::DjangoManyToManyField)
     {
         return None;
     }
