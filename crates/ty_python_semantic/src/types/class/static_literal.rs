@@ -1144,14 +1144,18 @@ impl<'db> StaticClassLiteral<'db> {
                         flags.insert(ClassInstanceFlags::HAS_DYNAMIC_GETATTRIBUTE);
                     }
                     ClassBase::TypedDict(_) => flags.insert(ClassInstanceFlags::TYPED_DICT),
-                    ClassBase::Class(class)
+                    ClassBase::Class(class) => {
+                        if class.is_known(db, KnownClass::DjangoModel) {
+                            flags.insert(ClassInstanceFlags::DJANGO_MODEL);
+                        }
                         if class
                             .static_class_literal(db)
-                            .is_none_or(|class| class.has_own_custom_getattribute(db)) =>
-                    {
-                        flags.insert(ClassInstanceFlags::HAS_CUSTOM_GETATTRIBUTE);
+                            .is_none_or(|class| class.has_own_custom_getattribute(db))
+                        {
+                            flags.insert(ClassInstanceFlags::HAS_CUSTOM_GETATTRIBUTE);
+                        }
                     }
-                    ClassBase::Class(_) | ClassBase::Generic | ClassBase::Protocol => {}
+                    ClassBase::Generic | ClassBase::Protocol => {}
                 }
             }
             flags
@@ -1162,6 +1166,12 @@ impl<'db> StaticClassLiteral<'db> {
             None if header.has_explicit_bases => instance_flags_inner(db, self),
             _ => ClassInstanceFlags::empty(),
         }
+    }
+
+    /// Returns whether this class inherits from Django's `Model`, using the cached MRO flags.
+    pub(in crate::types) fn is_django_model(self, db: &'db dyn Db) -> bool {
+        self.classification_flags(db, self.header(db))
+            .contains(ClassInstanceFlags::DJANGO_MODEL)
     }
 
     /// Return the module defining the `TypedDict` base of this class.
@@ -1816,6 +1826,17 @@ impl<'db> StaticClassLiteral<'db> {
                 _ => ty,
             }
         });
+
+        // A member of a Django model's class body can have a more precise type than its
+        // definition, or not exist at all: a renamed field exists only under its new name.
+        let member = match member
+            .ignore_possibly_undefined()
+            .and_then(|ty| django::refined_class_member(db, env, self, name, ty))
+        {
+            Some(django::RefinedMember::Type(ty)) => member.map_type(|_| ty),
+            Some(django::RefinedMember::Unbound) => return Member::unbound(),
+            None => member,
+        };
 
         if namespace.may_have_slot_descriptors && self.has_own_slot_descriptor(db, name) {
             return Member::definitely_declared(self.own_slot_descriptor(

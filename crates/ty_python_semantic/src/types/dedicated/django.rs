@@ -1,3 +1,6 @@
+mod definitions;
+mod field_values;
+
 use ruff_db::parsed::parsed_module;
 use ruff_python_ast::name::Name;
 use ruff_python_stdlib::identifiers::is_identifier;
@@ -18,14 +21,8 @@ use crate::types::{
 };
 use crate::{Db, ProgramEnvironment};
 
-/// Returns whether `class` is a subclass of Django's `Model`.
-pub(in crate::types) fn is_model<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> bool {
-    class
-        .iter_mro(db, None)
-        .skip(1)
-        .filter_map(ClassBase::into_class)
-        .any(|base| base.is_known(db, KnownClass::DjangoModel))
-}
+use self::field_values::renamed_field;
+pub(in crate::types) use self::field_values::{RefinedMember, refined_class_member};
 
 /// Returns whether `class` is a subclass of Django's `ModelForm`.
 pub(in crate::types) fn is_model_form<'db>(
@@ -49,6 +46,9 @@ pub(in crate::types) fn is_model_form<'db>(
 #[derive(Debug, Clone, PartialEq, Eq, get_size2::GetSize, salsa::SalsaValue)]
 struct Field<'db> {
     name: Name,
+    /// The name that the field is assigned to in the class body. It differs from `name` when the
+    /// `name` argument renames the field.
+    symbol: Name,
     ty: Type<'db>,
     metadata: FieldMetadata,
 }
@@ -67,6 +67,7 @@ impl<'db> Field<'db> {
         definition: Definition<'db>,
     ) -> Self {
         let mut field = Field {
+            symbol: name.clone(),
             name,
             ty,
             metadata: FieldMetadata::default(),
@@ -195,7 +196,7 @@ fn model_metadata<'db>(db: &'db dyn Db, class: StaticClassLiteral<'db>) -> Model
             semantic_index(db, enclosing_scope.program_file(db)),
             enclosing_scope,
         ) && owner != class
-            && is_model(db, owner)
+            && owner.is_django_model(db)
             && own_meta(db, owner) == Some(meta_base)
         {
             return ModelMetadata::default();
@@ -307,16 +308,7 @@ pub(in crate::types) fn synthesized_member<'db>(
     specialization: Option<Specialization<'db>>,
     name: &str,
 ) -> Option<Type<'db>> {
-    // A quick filter on the name, so that we can return quickly for almost all attribute names.
-    if !(matches!(name, "id" | "pk")
-        || name.ends_with("_id")
-        || name.starts_with("get_") && name.ends_with("_display")
-        || name.starts_with("get_next_by_")
-        || name.starts_with("get_previous_by_"))
-    {
-        return None;
-    }
-    if !is_model(db, class) {
+    if name.starts_with("__") || !class.is_django_model(db) {
         return None;
     }
     let model = || class.apply_optional_specialization(db, specialization);
@@ -348,6 +340,9 @@ pub(in crate::types) fn synthesized_member<'db>(
         && field.has_date_navigation_methods(db, env)
     {
         return Some(date_navigation_method(db, env, model()));
+    }
+    if let Some(field) = renamed_field(db, class, specialization, name) {
+        return Some(field);
     }
 
     let field = find_field(name.strip_suffix("_id")?)?;
